@@ -16,6 +16,89 @@ original analogue output stage. Feeding the PCM input of IC501 remains the
 preferred conversion route; bypassing IC501 is a fallback, not the next step.
 See [Sound path](03-sound-path.md) for the architecture.
 
+## Installation investigation, 2026-12-14
+
+These are observations of the **private installed firmware**, not features
+of the public firmware in this PR. The public audio profile still holds INIT
+LOW and outputs 48 kHz Philips I2S; it does not contain the later manual INIT
+control, 32 kHz converter or separate PCM worker. The private image also
+contains Spotify code excluded from this publication.
+
+### Measurements and controls
+
+- With Sony filter IC501 powered (VDD measured at 5 V), the owner measured
+  INIT at 0 V. With U6 /OE at 0 V, ATT, SHIFT, LATCH and INIT were reported
+  LOW at the connector. A later manual INIT HIGH command produced **5 V
+  measured at IC501 INIT**. The original schematic indicates approximately
+  5.3 V at that node under its stated measurement conditions.
+- The installed audio ESP now provides manual INIT LOW/HIGH control on
+  GPIO7. It starts LOW after reboot; HIGH may enable audio. ATT, SHIFT and
+  LATCH remain LOW: no filter control words have been implemented.
+  Software command readback is not a Sony-side voltage measurement.
+- The controller provides independent manual A.MUTE and RELAY commands.
+  In the test, static was audible on the amplifier only with both GPIO
+  commands HIGH; either LOW made it quiet. This does **not** establish
+  successful DAC decoding or the voltage or polarity at the Sony devices.
+  D.MUTE remains automatic during playback.
+- The original relay's normally open contacts shunt the analogue signals
+  towards ground when closed. A powered coil therefore closes the shunt
+  and mutes the output, but the relation between the controller GPIO and
+  coil energization has not been measured. With **all power disconnected**,
+  the schematic suggests about 220 ohms from RCA centre to ground through
+  the respective output resistor when shunted; parallel paths can affect
+  the reading. Do not infer the physical contact state from the GPIO name.
+
+### PCM and optical output
+
+The DAR-1000ES service manual specifies **32 kHz** sampling and a **1-bit
+pulse D/A**. The latter describes the DAC conversion architecture, not the
+input PCM word length. For the analogue investigation the installed player
+converts 48 kHz PCM to **32 kHz, 16-bit stereo Philips I2S**, while optical
+S/PDIF remains at 48 kHz. GPIO17 is BCK, GPIO18 DATA and GPIO8 LRCK. The
+nominal 16-bit-slot values are 32 BCK cycles per stereo frame: 32 kHz LRCK
+and 1.024 MHz BCK. These are configuration-derived expectations, **not
+measured Sony-side waveforms or proof of the filter's accepted format**.
+
+Radio 2 was observed at 48 kHz; Radio 538 and SLAM were observed at
+44.1 kHz. After the 32 kHz PCM conversion was added to the optical playback
+task, the owner reported distorted optical audio on the latter two stations.
+An A/B test was clean when conversion was bypassed and distorted when
+conversion was performed even with the resulting PCM data replaced by
+silence. Moving the 32 kHz conversion to a separate core-0 worker and bounded
+queue restored clean optical sound on both stations, as reported by the
+owner. PCM queue/write failures are counted separately from S/PDIF errors.
+This identifies the conversion work on the optical path as the trigger;
+the precise low-level mechanism was not established.
+
+### Filter model and outstanding checks
+
+- The service schematic connects IC601 pin 40 `512FSO` through R671 to
+  IC501 pin 17 `MCLK`. If synchronized at 512 times 32 kHz, the expected
+  MCLK would be 16.384 MHz. Measure LRCK and MCLK together and check their
+  frequency ratio and stability; PLL lock and range are not established.
+- The [Sony CDP-897 service manual](https://archive.org/download/manual_CDP897_SM_SONY_EN/CDP897_SM_SONY_EN.pdf)
+  also shows the CXD2560M in a CD player. This supports operation of the
+  filter in a 44.1 kHz product, but does not prove that the DAR's DAC and
+  clock circuit support 44.1 or 48 kHz.
+- The related [CXD2564AM datasheet](https://www.minidisc.wiki/_media/resources/cxd2564am_datasheet.pdf)
+  makes an active-LOW INIT and two 16-clock configuration/attenuation
+  transfers plausible. Interpreted using that different chip's format, the
+  second captured word resembles unity attenuation and mute off. This is
+  **not a CXD2560M specification or a verified unmute sequence**; the
+  capture was made with No DSR and might have represented a mute.
+- Verify physical INIT, input LRCK/BCK/DATA, MCLK and the filter-to-DAC
+  clocks and data using a known source; then trace a low-level tone through
+  the analogue stages. Clock activity alone is not proof of correct data,
+  format, or conversion. Do not replay captured or guessed control words.
+
+Use an earth-referenced scope ground clip only on verified safe low-voltage
+ground; avoid mains, power-supply and display high-voltage areas and
+fine-pitch shorts. Keep the amplifier muted or at minimum when changing
+INIT or mute controls. Do not connect USB and Sony 5 V simultaneously
+without verified isolation or power ORing.
+
+## Historical capture
+
 One analyser had been moved from the display drivers to the audio controls,
 so these captures have **no simultaneous display data**. INIT was assigned
 to a different ESP board from ATT/SHIFT/LATCH in that arrangement.
@@ -154,7 +237,11 @@ committed here. No PCM clocks/data, supply voltages, analogue output or mute
 signals were captured simultaneously. These recordings cannot establish a
 safe electrical interface, accepted PCM format or a working audio path.
 
-## Next steps under the current constraints
+## Historical next steps
+
+The following plan predates the 2026-12-14 installation investigation above.
+Its disconnected, passive-first gates are retained as historical guidance,
+not a description of the current wiring or firmware.
 
 ### 1. Preserve the working hardware; finish the desk work
 

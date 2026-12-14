@@ -7,6 +7,13 @@
 > build is not byte-identical to that image. Observations below describe the
 > tested installation and do not by themselves validate this modified build.
 
+> **Later installation changes, 2026-12-14:** The privately installed audio
+> firmware now has a manually controlled GPIO7 INIT and a 32 kHz Sony PCM
+> output; S/PDIF remains at 48 kHz. Those changes are **not included in this
+> public firmware snapshot**. The public audio profile still holds INIT LOW
+> and outputs 48 kHz PCM. See the [analogue investigation](07-audio-control-findings-and-plan.md#installation-investigation-2026-12-14)
+> before using either image for analogue tests.
+
 > **PCB v2 compatibility:** The supplied [PCB design](hardware/production-v2/README.md)
 > routes FLSTB, FLSDATA and FLSCLK to different GPIOs than the controller
 > firmware described below. Verify the actual hardware and any rework before
