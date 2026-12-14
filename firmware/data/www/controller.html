@@ -64,15 +64,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}#notice{color:#a5332a;min-height
 </section>
 <section class="card">
  <h2>Manual hardware controls</h2>
- <p class="warning"><strong>Diagnostic commands only.</strong> Enable outputs only after verifying isolation, supply and signal levels. Values are commands, not measured voltages. These controls are unauthenticated over HTTP and remain as commanded if this page disconnects. Reboot commands U2/U3/U4 disabled and sets control inputs LOW; external bias and hardware blanking are required for reset and faults.</p>
+ <p class="warning"><strong>Diagnostic commands only.</strong> Enable outputs only after verifying isolation, supply and signal levels. Values are commands, not measured voltages. These controls are unauthenticated over HTTP. A.MUTE, RELAY and D.MUTE follow playback automatically; manual changes can be overridden. Reboot commands U2/U3/U4 disabled and sets control inputs LOW; external bias and hardware blanking are required for reset and faults.</p>
  <label><input type="checkbox" id="hardware-confirm"> I understand that enabling a buffer or setting a signal HIGH can drive connected hardware.</label>
  <div class="io-grid">
   <div class="io"><strong>U2 /OE &middot; GPIO11</strong><div class="row"><button data-signal="u2" data-value="false">Disabled</button><button data-signal="u2" data-value="true">Enabled</button></div><small>Enabling requires all control signals LOW. Disabling also sets them LOW.</small></div>
   <div class="io"><strong>U3 /OE &middot; GPIO10</strong><div class="row"><button data-signal="u3" data-value="false">Disabled</button><button data-signal="u3" data-value="true">Enabled</button></div><small>Grid interface; unavailable during a scan.</small></div>
   <div class="io"><strong>U4 /OE &middot; GPIO9</strong><div class="row"><button data-signal="u4" data-value="false">Disabled</button><button data-signal="u4" data-value="true">Enabled</button></div><small>Segment interface; unavailable during a scan.</small></div>
-  <div class="io"><strong>A.MUTE &middot; GPIO4</strong><div class="row"><button data-signal="a_mute" data-value="false">LOW</button><button data-signal="a_mute" data-value="true">HIGH</button></div><small>LOW is the confirmed startup level.</small></div>
-  <div class="io"><strong>D.MUTE &middot; GPIO6</strong><div class="row"><button data-signal="d_mute" data-value="false">LOW</button><button data-signal="d_mute" data-value="true">HIGH</button></div><small>LOW is the confirmed startup level.</small></div>
-  <div class="io"><strong>RELAY &middot; GPIO5</strong><div class="row"><button data-signal="relay" data-value="false">LOW / OFF</button><button data-signal="relay" data-value="true">HIGH</button></div><small>HIGH requires U2 enabled; verify relay wiring first.</small></div>
+  <div class="io"><strong>A.MUTE &middot; GPIO4</strong><div class="row"><button data-signal="a_mute" data-value="false">LOW</button><button data-signal="a_mute" data-value="true">HIGH</button></div><small>Manual until reboot or U2 disable; HIGH requires U2 enabled.</small></div>
+  <div class="io"><strong>D.MUTE &middot; GPIO6</strong><div class="row"><button data-signal="d_mute" data-value="false">LOW</button><button data-signal="d_mute" data-value="true">HIGH</button></div><small>Playback automatically overrides manual commands.</small></div>
+  <div class="io"><strong>RELAY &middot; GPIO5</strong><div class="row"><button data-signal="relay" data-value="false">LOW / OFF</button><button data-signal="relay" data-value="true">HIGH</button></div><small>Manual until reboot or U2 disable; HIGH requires U2. Verify relay wiring first.</small></div>
  </div>
  <p id="notice" role="alert"></p>
 </section>

@@ -76,8 +76,8 @@ pre{background:#221f1c;color:#eee9da;padding:16px;min-height:100px;max-height:38
     $("link").textContent = connected ? "UART online" : "UART offline — last message is stale";
     $("playback").textContent = connected ? `${s.airplay ? "AirPlay" : "Radio"} · ${s.playing ? "Playing" : "Not playing"}` : "Playback state unknown";
     $("mute-hint").textContent = connected && s.playing ?
-      "Player reports playing. Confirm Sony power and readiness before unmuting; playback status does not control U2, mute or relay." :
-      "Mute and relay are manual. Do not infer their safe state from playback status alone.";
+      "Player reports playing. The controller commands the mute and relay outputs automatically; this does not verify physical voltages." :
+      "The controller commands mute and relay outputs LOW when playback stops or the link is stale; physical levels are not measured.";
     for (const field of ["station","title","artist","album","codec","bitrate","channels","genre"])
       $(field).textContent = connected ? text(s[field]) : "—";
     $("rate").textContent = connected && s.rate ? `${s.rate} Hz` : "—";

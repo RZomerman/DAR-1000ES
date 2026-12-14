@@ -5,6 +5,9 @@
 #include "spdif_encoder.h"
 #include "led.h"
 #include "rtsp_server.h"
+#ifdef CONFIG_SONY_I2S_MIRROR
+#include "sony_pcm_resample.h"
+#endif
 #ifdef CONFIG_SONY_SCREEN_BENCH
 #include "sony_spectrum.h"
 #endif
@@ -18,6 +21,9 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
+#ifdef CONFIG_SONY_I2S_MIRROR
+#include "freertos/queue.h"
+#endif
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +41,14 @@ static i2s_chan_handle_t tx;
 #ifdef CONFIG_SONY_I2S_MIRROR
 static i2s_chan_handle_t pcm_tx;
 static atomic_uint pcm_write_errors;
+static atomic_int pcm_diagnostic_mode;
+static atomic_uint pcm_generation;
+typedef struct {
+  uint32_t generation;
+  size_t frames;
+  int16_t samples[SONY_PCM_INPUT_BLOCK * 2];
+} pcm_block_t;
+static QueueHandle_t pcm_queue;
 #endif
 static TaskHandle_t playback_handle;
 static atomic_bool flush_requested;
@@ -86,23 +100,79 @@ static uint32_t output_queued_frames(void) {
   return frames;
 }
 
+#ifdef CONFIG_SONY_I2S_MIRROR
+#ifdef CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC
+static void pcm_invert_sign_bits(int16_t *samples, size_t count) {
+  for (size_t i = 0; i < count; ++i)
+    samples[i] = samples[i] < 0 ? (int16_t)(samples[i] + 32768)
+                                : (int16_t)(samples[i] - 32768);
+}
+#endif
+
+static void pcm_mirror_task(void *unused) {
+  (void)unused;
+  pcm_block_t block;
+  uint32_t generation = atomic_load(&pcm_generation);
+  int previous_mode = 0;
+  unsigned silence_phase = 0;
+  for (;;) {
+    if (xQueueReceive(pcm_queue, &block, portMAX_DELAY) != pdTRUE) continue;
+    uint32_t current = atomic_load(&pcm_generation);
+    if (block.generation != current) continue;
+    if (generation != current) {
+      if (i2s_channel_disable(pcm_tx) != ESP_OK ||
+          i2s_channel_enable(pcm_tx) != ESP_OK)
+        atomic_fetch_add(&pcm_write_errors, 1);
+      sony_pcm_resample_reset();
+      silence_phase = 0;
+      generation = current;
+    }
+    int16_t pcm_converted[SONY_PCM_OUTPUT_BLOCK * 2];
+    size_t converted_frames = 0;
+    int mode = atomic_load(&pcm_diagnostic_mode);
+    if (mode != previous_mode) {
+      sony_pcm_resample_reset();
+      silence_phase = 0;
+      previous_mode = mode;
+    }
+    bool converted;
+    if (mode == 1) {
+      silence_phase += block.frames * 2;
+      converted_frames = silence_phase / 3;
+      silence_phase %= 3;
+      memset(pcm_converted, 0, converted_frames * 2 * sizeof(*pcm_converted));
+      converted = true;
+    } else {
+      converted = sony_pcm_resample_process(block.samples, block.frames,
+                                            pcm_converted, &converted_frames);
+      if (mode == 2 && converted)
+        memset(pcm_converted, 0, converted_frames * 2 * sizeof(*pcm_converted));
+    }
+#ifdef CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC
+    if (mode == 3 && converted)
+      pcm_invert_sign_bits(pcm_converted, converted_frames * 2);
+#endif
+    size_t pcm_written = 0;
+    size_t pcm_bytes = converted_frames * 2 * sizeof(*pcm_converted);
+    esp_err_t pcm_err = !converted ? ESP_FAIL : pcm_bytes
+        ? i2s_channel_write(pcm_tx, pcm_converted, pcm_bytes, &pcm_written, 100)
+        : ESP_OK;
+    if (!converted || pcm_err != ESP_OK || pcm_written != pcm_bytes)
+      atomic_fetch_add(&pcm_write_errors, 1);
+  }
+}
+#endif
+
 static esp_err_t spdif_write(const int16_t *pcm, size_t frames) {
   uint32_t words[96 * 4];
   for (size_t offset = 0; offset < frames;) {
     size_t count = frames - offset;
     if (count > 96) count = 96;
 #ifdef CONFIG_SONY_I2S_MIRROR
-    size_t pcm_written = 0;
-    size_t pcm_bytes = count * 2 * sizeof(*pcm);
-    esp_err_t pcm_err = i2s_channel_write(pcm_tx, pcm + offset * 2,
-                                          pcm_bytes, &pcm_written, 100);
-    if (pcm_err != ESP_OK || pcm_written != pcm_bytes) {
+    pcm_block_t block = {.generation = atomic_load(&pcm_generation), .frames = count};
+    memcpy(block.samples, pcm + offset * 2, count * 2 * sizeof(*pcm));
+    if (xQueueSend(pcm_queue, &block, 0) != pdTRUE)
       atomic_fetch_add(&pcm_write_errors, 1);
-      ESP_LOGE(TAG, "PCM I2S write failed: %s (%u/%u)",
-               esp_err_to_name(pcm_err), (unsigned)pcm_written,
-               (unsigned)pcm_bytes);
-      return pcm_err == ESP_OK ? ESP_FAIL : pcm_err;
-    }
 #endif
     for (size_t i = 0; i < count; ++i)
       spdif_encode(&encoder, pcm[(offset + i) * 2], pcm[(offset + i) * 2 + 1],
@@ -121,6 +191,24 @@ static esp_err_t spdif_write(const int16_t *pcm, size_t frames) {
   return ESP_OK;
 }
 
+#if defined(CONFIG_SONY_AUDIO_PLAYER) && defined(CONFIG_SONY_I2S_MIRROR) && !defined(CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC)
+static esp_err_t pcm_startup_filter(int16_t *pcm) {
+  if (sony_audio_io_filter_ready()) return ESP_OK;
+  memset(pcm, 0, FRAME_SAMPLES * 4);
+  unsigned pcm_errors = atomic_load(&pcm_write_errors);
+  esp_err_t err = ESP_OK;
+  for (unsigned i = 0; i < (2 * OUTPUT_RATE) / FRAME_SAMPLES && err == ESP_OK; ++i)
+    err = spdif_write(pcm, FRAME_SAMPLES);
+  if (err == ESP_OK) err = sony_audio_io_set_init(true);
+  for (unsigned i = 0; i < OUTPUT_RATE / FRAME_SAMPLES && err == ESP_OK; ++i)
+    err = spdif_write(pcm, FRAME_SAMPLES);
+  if (err == ESP_OK && atomic_load(&pcm_write_errors) != pcm_errors) err = ESP_FAIL;
+  if (err == ESP_OK) err = sony_audio_io_start_filter();
+  if (err != ESP_OK) (void)sony_audio_io_set_init(false);
+  return err;
+}
+#endif
+
 static void playback_task(void *unused) {
   (void)unused;
   int16_t *pcm = malloc((FRAME_SAMPLES + 1) * 4);
@@ -133,6 +221,17 @@ static void playback_task(void *unused) {
     vTaskDelete(NULL);
     return;
   }
+#if defined(CONFIG_SONY_AUDIO_PLAYER) && defined(CONFIG_SONY_I2S_MIRROR) && !defined(CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC)
+  esp_err_t startup_err = pcm_startup_filter(pcm);
+  if (startup_err != ESP_OK) {
+    ESP_LOGE(TAG, "Sony filter startup failed: %s", esp_err_to_name(startup_err));
+    free(pcm);
+    free(output);
+    playback_handle = NULL;
+    vTaskDelete(NULL);
+    return;
+  }
+#endif
 #ifdef CONFIG_SONY_AUDIO_PLAYER
   sony_startup_sound_output_ready(true);
 #endif
@@ -148,14 +247,11 @@ static void playback_task(void *unused) {
         atomic_exchange(&flush_requested, false)) {
       ESP_ERROR_CHECK(i2s_channel_disable(tx));
 #ifdef CONFIG_SONY_I2S_MIRROR
-      ESP_ERROR_CHECK(i2s_channel_disable(pcm_tx));
+      atomic_fetch_add(&pcm_generation, 1);
 #endif
       output_cursor_reset();
       memset(&encoder, 0, sizeof(encoder));
       ESP_ERROR_CHECK(i2s_channel_enable(tx));
-#ifdef CONFIG_SONY_I2S_MIRROR
-      ESP_ERROR_CHECK(i2s_channel_enable(pcm_tx));
-#endif
       audio_resample_reset();
       rate = 0;
       previous_airplay = ap;
@@ -227,6 +323,8 @@ static void playback_task(void *unused) {
 
 esp_err_t audio_output_init(void) {
 #ifdef CONFIG_SONY_I2S_MIRROR
+  ESP_RETURN_ON_FALSE(sony_pcm_resample_init(), ESP_ERR_NO_MEM, TAG,
+                      "PCM resampler allocation");
   i2s_chan_config_t pcm_channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
   pcm_channel.dma_desc_num = DMA_COUNT;
   pcm_channel.dma_frame_num = DMA_FRAMES / 2;
@@ -234,16 +332,34 @@ esp_err_t audio_output_init(void) {
   ESP_RETURN_ON_ERROR(i2s_new_channel(&pcm_channel, &pcm_tx, NULL), TAG,
                       "PCM I2S allocation");
   i2s_std_config_t pcm_cfg = {
-      .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(OUTPUT_RATE),
+      .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SONY_PCM_RATE),
+#if (defined(CONFIG_SONY_AUDIO_PLAYER) && !defined(CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC)) || defined(CONFIG_SONY_FILTER_PCM_LEFT_JUSTIFIED)
+      .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                 I2S_SLOT_MODE_STEREO),
+#else
       .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
                                                      I2S_SLOT_MODE_STEREO),
+#endif
       .gpio_cfg = {.mclk = I2S_GPIO_UNUSED, .bclk = CONFIG_I2S_BCK_IO,
                    .ws = CONFIG_I2S_WS_IO, .dout = CONFIG_I2S_DO_IO,
                    .din = I2S_GPIO_UNUSED}};
   ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(pcm_tx, &pcm_cfg), TAG,
                       "PCM I2S configuration");
   ESP_RETURN_ON_ERROR(i2s_channel_enable(pcm_tx), TAG, "PCM I2S enable");
-  ESP_LOGI(TAG, "48 kHz stereo Philips I2S: BCK=%d LRCK=%d DATA=%d",
+  pcm_queue = xQueueCreate(32, sizeof(pcm_block_t));
+  ESP_RETURN_ON_FALSE(pcm_queue, ESP_ERR_NO_MEM, TAG, "PCM queue allocation");
+  if (xTaskCreatePinnedToCore(pcm_mirror_task, "sony_pcm", 4096, NULL,
+                              5, NULL, 0) != pdPASS) {
+    vQueueDelete(pcm_queue);
+    pcm_queue = NULL;
+    return ESP_ERR_NO_MEM;
+  }
+  ESP_LOGI(TAG, "%d Hz stereo %s PCM: BCK=%d LRCK=%d DATA=%d", SONY_PCM_RATE,
+#if (defined(CONFIG_SONY_AUDIO_PLAYER) && !defined(CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC)) || defined(CONFIG_SONY_FILTER_PCM_LEFT_JUSTIFIED)
+           "left-justified",
+#else
+           "Philips I2S",
+#endif
            CONFIG_I2S_BCK_IO, CONFIG_I2S_WS_IO, CONFIG_I2S_DO_IO);
 #endif
   i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
@@ -310,4 +426,10 @@ uint32_t audio_output_get_underruns(void) { return atomic_load(&dma_underruns); 
 uint32_t audio_output_get_write_errors(void) { return atomic_load(&write_errors); }
 #ifdef CONFIG_SONY_I2S_MIRROR
 uint32_t audio_output_get_i2s_write_errors(void) { return atomic_load(&pcm_write_errors); }
+void audio_output_set_pcm_diagnostic_mode(int mode) {
+  atomic_store(&pcm_diagnostic_mode, mode);
+}
+int audio_output_get_pcm_diagnostic_mode(void) {
+  return atomic_load(&pcm_diagnostic_mode);
+}
 #endif

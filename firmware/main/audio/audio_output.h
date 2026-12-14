@@ -128,6 +128,8 @@ uint32_t audio_output_get_write_errors(void);
 
 #ifdef CONFIG_SONY_I2S_MIRROR
 uint32_t audio_output_get_i2s_write_errors(void);
+void audio_output_set_pcm_diagnostic_mode(int mode);
+int audio_output_get_pcm_diagnostic_mode(void);
 #endif
 
 /**

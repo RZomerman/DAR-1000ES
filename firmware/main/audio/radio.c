@@ -3,6 +3,9 @@
 #include "audio_receiver.h"
 #include "icy_metadata.h"
 #include "radio_display_text.h"
+#ifdef CONFIG_SONY_I2S_MIRROR
+#include "sony_pcm_resample.h"
+#endif
 #ifdef CONFIG_SONY_SCREEN_BENCH
 #include "sony_vfd.h"
 #include "sony_screen.h"
@@ -31,6 +34,7 @@
 #ifdef CONFIG_SONY_AUDIO_PLAYER
 #include "rtsp_server.h"
 #include "artwork_policy.h"
+#include "sony_audio_io.h"
 #include "sony_startup_sound.h"
 #endif
 #include "wifi.h"
@@ -46,6 +50,11 @@
 #define PREBUFFER_BYTES (48 * 1024)
 #define PCM_BYTES (128 * 1024)
 #define PCM_MAX_BYTES 16384
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#define RADIO_DECODE_CORE 0
+#else
+#define RADIO_DECODE_CORE 1
+#endif
 
 static const char *TAG = "radio";
 static const char *names[] = {"NPO Radio 2", "BNR Radio", "Radio 538", "SLAM! FM"};
@@ -572,8 +581,7 @@ static void display_task(void *unused) {
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
     metadata.source = atomic_load(&airplay) ? "AirPlay" : "Radio";
     metadata.codec = remote_codec;
-    if (atomic_load(&airplay) &&
-        remote_artist[0] && radio_title[0]) {
+    if (atomic_load(&airplay) && remote_artist[0] && radio_title[0]) {
       strlcpy(display_title, remote_artist, sizeof(display_title));
       strlcat(display_title, " - ", sizeof(display_title));
       strlcat(display_title, radio_title, sizeof(display_title));
@@ -1218,9 +1226,13 @@ static esp_err_t status_handler(httpd_req_t *req) {
   cJSON_AddNumberToObject(i2s, "lrck_gpio", CONFIG_I2S_WS_IO);
   cJSON_AddNumberToObject(i2s, "data_gpio", CONFIG_I2S_DO_IO);
   cJSON_AddNumberToObject(i2s, "bck_gpio", CONFIG_I2S_BCK_IO);
-  cJSON_AddNumberToObject(i2s, "sample_rate", CONFIG_OUTPUT_SAMPLE_RATE_HZ);
+  cJSON_AddNumberToObject(i2s, "sample_rate", SONY_PCM_RATE);
   cJSON_AddNumberToObject(i2s, "bits", 16);
+#if (defined(CONFIG_SONY_AUDIO_PLAYER) && !defined(CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC)) || defined(CONFIG_SONY_FILTER_PCM_LEFT_JUSTIFIED)
+  cJSON_AddStringToObject(i2s, "format", "left-justified");
+#else
   cJSON_AddStringToObject(i2s, "format", "Philips I2S");
+#endif
   cJSON_AddNumberToObject(i2s, "write_errors", audio_output_get_i2s_write_errors());
 #endif
 #ifdef CONFIG_SONY_MANUAL_CONTROLS
@@ -1418,6 +1430,145 @@ static esp_err_t sony_control_handler(httpd_req_t *req) {
 #endif
 
 #ifdef CONFIG_SONY_AUDIO_PLAYER
+#ifdef CONFIG_SONY_I2S_MIRROR
+static esp_err_t pcm_diagnostic_handler(httpd_req_t *req) {
+  if (req->method == HTTP_POST) {
+    char body[64];
+    if (!req->content_len || req->content_len >= sizeof(body))
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
+    size_t received = 0;
+    while (received < req->content_len) {
+      int n = httpd_req_recv(req, body + received, req->content_len - received);
+      if (n <= 0)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+      received += n;
+    }
+    body[received] = '\0';
+    cJSON *json = cJSON_Parse(body);
+    cJSON *mode = cJSON_GetObjectItemCaseSensitive(json, "mode");
+    int max_mode = 2;
+#ifdef CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC
+    max_mode = 3;
+#endif
+    if (!cJSON_IsNumber(mode) || mode->valuedouble != mode->valueint ||
+        mode->valueint < 0 || mode->valueint > max_mode) {
+      cJSON_Delete(json);
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                 max_mode == 2 ? "Mode must be 0, 1 or 2" :
+                                                 "Mode must be 0, 1, 2 or 3");
+    }
+    audio_output_set_pcm_diagnostic_mode(mode->valueint);
+    cJSON_Delete(json);
+  }
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  int mode = audio_output_get_pcm_diagnostic_mode();
+  return httpd_resp_sendstr(req, mode == 0 ? "{\"mode\":0}" :
+                                    mode == 1 ? "{\"mode\":1}" :
+                                    mode == 2 ? "{\"mode\":2}" : "{\"mode\":3}");
+}
+#endif
+
+static esp_err_t audio_init_handler(httpd_req_t *req) {
+  if (req->method == HTTP_POST) {
+    char body[64];
+    if (!req->content_len || req->content_len >= sizeof(body))
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
+    size_t received = 0;
+    while (received < req->content_len) {
+      int n = httpd_req_recv(req, body + received, req->content_len - received);
+      if (n <= 0)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+      received += n;
+    }
+    body[received] = '\0';
+    cJSON *json = cJSON_Parse(body);
+    cJSON *level = cJSON_GetObjectItemCaseSensitive(json, "level");
+    if (!cJSON_IsNumber(level) || level->valuedouble != level->valueint ||
+        level->valueint < 0 || level->valueint > 1) {
+      cJSON_Delete(json);
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Level must be 0 or 1");
+    }
+    esp_err_t err = sony_audio_io_set_init(level->valueint == 1);
+    cJSON_Delete(json);
+    if (err != ESP_OK)
+      return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "INIT command failed");
+  }
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_sendstr(req, sony_audio_io_get_init()
+                                    ? "{\"gpio\":7,\"level\":1}"
+                                    : "{\"gpio\":7,\"level\":0}");
+}
+
+#ifdef CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC
+static esp_err_t filter_replay_handler(httpd_req_t *req) {
+  char body[64];
+  if (!req->content_len || req->content_len >= sizeof(body))
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
+  size_t received = 0;
+  while (received < req->content_len) {
+    int n = httpd_req_recv(req, body + received, req->content_len - received);
+    if (n <= 0)
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+    received += n;
+  }
+  body[received] = '\0';
+  cJSON *json = cJSON_Parse(body);
+  bool confirmed = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "confirm_muted"));
+  cJSON_Delete(json);
+  if (!confirmed)
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Confirm external audio is muted");
+  esp_err_t err = sony_audio_io_replay_filter_startup();
+  if (err == ESP_ERR_INVALID_STATE) {
+    httpd_resp_set_status(req, "409 Conflict");
+    return httpd_resp_sendstr(req, "INIT must be HIGH and diagnostic initialized");
+  }
+  if (err != ESP_OK)
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Filter replay failed");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_sendstr(req, "{\"replayed\":true,\"init_level\":1}");
+}
+
+static esp_err_t filter_word_handler(httpd_req_t *req) {
+  char body[96];
+  if (!req->content_len || req->content_len >= sizeof(body))
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
+  size_t received = 0;
+  while (received < req->content_len) {
+    int n = httpd_req_recv(req, body + received, req->content_len - received);
+    if (n <= 0)
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+    received += n;
+  }
+  body[received] = '\0';
+  cJSON *json = cJSON_Parse(body);
+  cJSON *bits = cJSON_GetObjectItemCaseSensitive(json, "bits");
+  cJSON *value = cJSON_GetObjectItemCaseSensitive(json, "value");
+  if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "confirm_muted")) ||
+      !cJSON_IsNumber(bits) || bits->valuedouble != bits->valueint ||
+      (bits->valueint != 12 && bits->valueint != 16) ||
+      !cJSON_IsNumber(value) || value->valuedouble != value->valueint ||
+      (value->valueint != 0x200 && value->valueint != 0x400 &&
+       !(bits->valueint == 16 && value->valueint == 0x442c))) {
+    cJSON_Delete(json);
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or unconfirmed filter word");
+  }
+  esp_err_t err = sony_audio_io_test_filter_word(bits->valueint, value->valueint);
+  cJSON_Delete(json);
+  if (err == ESP_ERR_INVALID_STATE) {
+    httpd_resp_set_status(req, "409 Conflict");
+    return httpd_resp_sendstr(req, "INIT must be HIGH and diagnostic initialized");
+  }
+  if (err != ESP_OK)
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Filter word failed");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_sendstr(req, "{\"sent\":true,\"init_level\":1}");
+}
+#endif
+
 static esp_err_t airplay_cancel_handler(httpd_req_t *req) {
   if (!rtsp_server_disconnect_client())
     return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "No AirPlay session");
@@ -1453,6 +1604,34 @@ esp_err_t radio_register_http(httpd_handle_t server) {
     result = httpd_register_uri_handler(server, &play_preset);
   }
 #ifdef CONFIG_SONY_AUDIO_PLAYER
+#ifdef CONFIG_SONY_I2S_MIRROR
+  if (result == ESP_OK) {
+    httpd_uri_t diagnostic = {.uri = "/api/audio/pcm-silence", .method = HTTP_GET,
+                              .handler = pcm_diagnostic_handler};
+    result = httpd_register_uri_handler(server, &diagnostic);
+    diagnostic.method = HTTP_POST;
+    if (result == ESP_OK) result = httpd_register_uri_handler(server, &diagnostic);
+  }
+#endif
+  if (result == ESP_OK) {
+    httpd_uri_t init = {.uri = "/api/audio/init", .method = HTTP_GET,
+                        .handler = audio_init_handler};
+    result = httpd_register_uri_handler(server, &init);
+    init.method = HTTP_POST;
+    if (result == ESP_OK) result = httpd_register_uri_handler(server, &init);
+  }
+#ifdef CONFIG_SONY_FILTER_REPLAY_DIAGNOSTIC
+  if (result == ESP_OK) {
+    httpd_uri_t replay = {.uri = "/api/audio/filter-startup", .method = HTTP_POST,
+                          .handler = filter_replay_handler};
+    result = httpd_register_uri_handler(server, &replay);
+  }
+  if (result == ESP_OK) {
+    httpd_uri_t word = {.uri = "/api/audio/filter-word", .method = HTTP_POST,
+                        .handler = filter_word_handler};
+    result = httpd_register_uri_handler(server, &word);
+  }
+#endif
   if (result == ESP_OK) {
     httpd_uri_t art = {.uri = "/api/radio/artwork", .method = HTTP_GET,
                        .handler = artwork_handler};
@@ -1544,7 +1723,7 @@ esp_err_t radio_init(void) {
   if (xTaskCreatePinnedToCore(fetch_task, "radio_net", 12288, NULL, 3,
                              NULL, 0) != pdPASS ||
       xTaskCreatePinnedToCore(decode_task, "radio_dec", 8192, NULL, 4,
-                             NULL, 1) != pdPASS) return ESP_ERR_NO_MEM;
+                             NULL, RADIO_DECODE_CORE) != pdPASS) return ESP_ERR_NO_MEM;
 #ifdef CONFIG_SONY_SCREEN_BENCH
   if (xTaskCreatePinnedToCore(display_task, "radio_vfd", 8192, NULL, 2,
                              NULL, 0) != pdPASS) return ESP_ERR_NO_MEM;

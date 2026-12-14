@@ -8,7 +8,9 @@ stage = Path(env.subst("$BUILD_DIR")) / "split-spiffs"
 web = stage / "www"
 web.mkdir(parents=True, exist_ok=True)
 
-audio = env.subst("$PIOENV") == "audio-player-s3"
+audio = env.subst("$PIOENV") in {
+    "audio-player-s3", "audio-filter-replay-s3", "audio-filter-left-s3"
+}
 audio_pages = {"favicon.ico", "index.html", "logs.html", "radio.html", "speedtest.html"}
 source = project / "data" / "www"
 pages = [path for path in source.iterdir()

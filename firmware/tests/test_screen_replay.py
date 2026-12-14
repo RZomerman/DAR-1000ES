@@ -157,6 +157,7 @@ esp_err_t gpio_config(const gpio_config_t *config);
 #include <setjmp.h>
 #include "driver/gpio.h"
 static int levels[49], output[49], fail_pin = -1, fail_level, failures;
+static int writes[100], write_count;
 static jmp_buf panic_return;
 void gpio_ll_set_level(int *hardware, int pin, int value) {
     (void)hardware; levels[pin] = value;
@@ -168,6 +169,7 @@ esp_err_t gpio_set_level(gpio_num_t pin, int level) {
         return -7;
     }
     levels[pin] = level;
+    if (write_count < 100) writes[write_count++] = pin * 2 + level;
     return ESP_OK;
 }
 esp_err_t gpio_config(const gpio_config_t *config) {
@@ -212,27 +214,37 @@ int main(void) {
     assert(sony_controller_display_buffers_state() == -1);
     assert(sony_controller_display_buffers(false) == ESP_OK);
     assert(sony_controller_display_buffers_state() == 0);
-    assert(sony_controller_io_audio(false) == ESP_OK && !levels[11] && !levels[6]);
-    assert(sony_controller_io_audio(true) == ESP_OK && levels[11] && levels[6]);
-    assert(sony_controller_io_set(SONY_IO_D_MUTE, false) == ESP_OK);
-    assert(sony_controller_io_audio(true) == ESP_OK && levels[6]);
-    assert(sony_controller_io_set(SONY_IO_A_MUTE, true) == ESP_OK);
-    assert(sony_controller_io_set(SONY_IO_RELAY, true) == ESP_OK);
+    assert(sony_controller_io_audio(false) == ESP_OK && !levels[11] &&
+           !levels[4] && !levels[5] && !levels[6]);
+    write_count = 0;
+    assert(sony_controller_io_audio(true) == ESP_OK && levels[11] &&
+           levels[4] && levels[5] && levels[6]);
+    assert(write_count == 4 && writes[0] == 23 && writes[1] == 11 &&
+           writes[2] == 9 && writes[3] == 13);
+    write_count = 0;
+    assert(sony_controller_io_audio(true) == ESP_OK && write_count == 0);
     assert(sony_controller_io_audio(false) == ESP_OK);
-    assert(levels[11] && !levels[6] && levels[4] && levels[5]);
-    assert(sony_controller_io_audio(true) == ESP_OK && levels[6]);
+    assert(levels[11] && !levels[4] && !levels[5] && !levels[6]);
+    assert(write_count == 3 && writes[0] == 12 && writes[1] == 8 && writes[2] == 10);
     assert(sony_controller_io_set(SONY_IO_U2, false) == ESP_OK);
     fail_pin = 11; fail_level = 1; failures = 1;
     assert(sony_controller_io_audio(true) == -7 && !levels[11] && !levels[6]);
-    assert(sony_controller_io_audio(true) == ESP_OK && levels[11] && levels[6]);
+    assert(sony_controller_io_audio(true) == ESP_OK && levels[11] &&
+           levels[4] && levels[5] && levels[6]);
     fail_pin = 6; fail_level = 0; failures = 1;
     assert(sony_controller_io_audio(false) == -7);
-    assert(sony_controller_io_audio(false) == ESP_OK && !levels[6] && levels[11]);
+    assert(levels[6] && !levels[4] && !levels[5]);
+    assert(sony_controller_io_audio(false) == ESP_OK && !levels[4] &&
+           !levels[5] && !levels[6] && levels[11]);
+    fail_pin = 6; fail_level = 1; failures = 1;
+    assert(sony_controller_io_audio(true) == -7);
+    assert(!levels[6] && !levels[4] && !levels[5]);
     assert(sony_controller_io_audio(true) == ESP_OK);
     assert(sony_controller_display_buffers(true) == ESP_OK);
     if (!setjmp(panic_return))
         __wrap_abort();
-    assert(!levels[6] && !levels[9] && !levels[10] && levels[11]);
+    assert(!levels[4] && !levels[5] && !levels[6] &&
+           !levels[9] && !levels[10] && levels[11]);
     return 0;
 }
 """

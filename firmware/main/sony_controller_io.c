@@ -15,9 +15,10 @@ static const gpio_num_t pins[SONY_IO_COUNT] = {
 void __real_abort(void) __attribute__((noreturn));
 
 void IRAM_ATTR __wrap_abort(void) {
-  /* Do not take locks or log from a failing task/ISR. Keep U2 unchanged so
-   * the LOW mute command can propagate before reset releases the GPIOs. */
+  /* Keep U2 unchanged so LOW commands can propagate before reset. */
   gpio_ll_set_level(&GPIO, 6, 0);
+  gpio_ll_set_level(&GPIO, 4, 0);
+  gpio_ll_set_level(&GPIO, 5, 0);
   gpio_ll_set_level(&GPIO, U3_ENABLE, 0);
   gpio_ll_set_level(&GPIO, U4_ENABLE, 0);
   __real_abort();
@@ -83,16 +84,26 @@ int sony_controller_io_get(sony_controller_io_t signal) {
 }
 
 esp_err_t sony_controller_io_audio(bool playing) {
-  if (!playing)
-    return sony_controller_io_get(SONY_IO_D_MUTE) == 0
-               ? ESP_OK : sony_controller_io_set(SONY_IO_D_MUTE, false);
-  if (sony_controller_io_get(SONY_IO_U2) != 1) {
+  if (playing && sony_controller_io_get(SONY_IO_U2) != 1) {
     esp_err_t err = sony_controller_io_set(SONY_IO_U2, true);
     if (err != ESP_OK)
       return err;
   }
-  return sony_controller_io_get(SONY_IO_D_MUTE) == 1
-             ? ESP_OK : sony_controller_io_set(SONY_IO_D_MUTE, true);
+  const sony_controller_io_t on[] = {SONY_IO_RELAY, SONY_IO_A_MUTE, SONY_IO_D_MUTE};
+  const sony_controller_io_t off[] = {SONY_IO_D_MUTE, SONY_IO_A_MUTE, SONY_IO_RELAY};
+  const sony_controller_io_t *order = playing ? on : off;
+  esp_err_t result = ESP_OK;
+  for (unsigned i = 0; i < 3; ++i) {
+    if (sony_controller_io_get(order[i]) == (int)playing) continue;
+    esp_err_t err = sony_controller_io_set(order[i], playing);
+    if (result == ESP_OK) result = err;
+    if (err != ESP_OK && playing) break;
+  }
+  if (result != ESP_OK && playing) {
+    for (unsigned i = 0; i < 3; ++i)
+      (void)sony_controller_io_set(off[i], false);
+  }
+  return result;
 }
 
 esp_err_t sony_controller_display_buffers(bool enable) {

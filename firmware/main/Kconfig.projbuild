@@ -17,10 +17,31 @@ menu "Airplay ESP Configuration"
         bool "DAR-1000ES split audio player"
         depends on SONY_UART_LINK && !SONY_UART_AUDIO_NODE && !SONY_SCREEN_BENCH
         default n
+        select COMPILER_CXX_EXCEPTIONS
         help
-            Radio and AirPlay player with S/PDIF on GPIO14, PCM I2S on
-            GPIO17/18/8, and an RGB LED on GPIO38. U6 and U7 enable pins
-            remain inputs until their polarity is verified.
+            Radio and AirPlay player with S/PDIF on GPIO14, left-justified
+            32 kHz PCM on GPIO17/18/8, and an RGB LED on GPIO38. The Sony
+            and the audio ESP must power up together.
+
+    config SONY_FILTER_REPLAY_DIAGNOSTIC
+        bool "Enable experimental Sony filter-control endpoints"
+        depends on SONY_AUDIO_PLAYER
+        default n
+        help
+            Enables an explicitly requested replay of the captured filter
+            startup traffic, limited individual control-word tests and a
+            sign-bit inversion test on the PCM mirror.
+            Command semantics and effects are unverified.
+            Use only on an isolated network with external audio disconnected
+            or muted; the firmware cannot verify that condition.
+
+    config SONY_FILTER_PCM_LEFT_JUSTIFIED
+        bool "Use left-justified PCM for filter diagnostics"
+        depends on SONY_FILTER_REPLAY_DIAGNOSTIC && SONY_I2S_MIRROR
+        default n
+        help
+            Use the tested left-justified format in the diagnostic profile.
+            The normal split audio player uses this format automatically.
 
     config SONY_SPLIT_CONTROLLER
         bool "DAR-1000ES split front-panel controller"

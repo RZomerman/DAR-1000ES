@@ -1,24 +1,5 @@
 # Split-setup architecture
 
-> **Publication scope:** The public firmware implements radio and AirPlay on
-> the audio ESP and the split front-panel controller described below. The
-> separately installed private image also contains experimental Spotify code,
-> which is excluded here pending license compatibility review. The public
-> build is not byte-identical to that image. Observations below describe the
-> tested installation and do not by themselves validate this modified build.
-
-> **Later installation changes, 2026-12-14:** The privately installed audio
-> firmware now has a manually controlled GPIO7 INIT and a 32 kHz Sony PCM
-> output; S/PDIF remains at 48 kHz. Those changes are **not included in this
-> public firmware snapshot**. The public audio profile still holds INIT LOW
-> and outputs 48 kHz PCM. See the [analogue investigation](07-audio-control-findings-and-plan.md#installation-investigation-2026-12-14)
-> before using either image for analogue tests.
-
-> **PCB v2 compatibility:** The supplied [PCB design](hardware/production-v2/README.md)
-> routes FLSTB, FLSDATA and FLSCLK to different GPIOs than the controller
-> firmware described below. Verify the actual hardware and any rework before
-> applying this firmware; the photo alone does not establish the PCB revision.
-
 ## Scope and current status
 
 The target is two ESP32-S3 N16R8 development boards: a front-panel controller
@@ -79,9 +60,12 @@ The split controller forwards station selections rather than decoding a
 second copy of the stream. Its new protocol is distinct from the older
 diagnostic-only `audio-link-s3` profile.
 
-Radio remains the boot default. AirPlay playback can take over, and selecting a
-station explicitly returns to radio. The public build does not provide Spotify
-Connect; MONO MODE has no assigned action.
+Radio remains the boot default. New AirPlay playback takes over. Pausing keeps
+AirPlay selected and silent; disconnecting it returns to radio. Selecting a
+station explicitly returns to radio. Standby prevents source takeover.
+
+The experimental Spotify Connect receiver is not included in the current
+firmware. Previously stored credentials are not erased by this change.
 
 ## Audio board wiring
 
@@ -106,14 +90,15 @@ heard audio. S/PDIF write errors were zero at the snapshot; the underrun
 counter had recorded events, without establishing whether they were audible.
 
 At controller boot U2 starts disabled and D.MUTE, A.MUTE and RELAY start
-LOW. Once fresh, current UART status reports radio or AirPlay playing outside
-standby, the controller enables U2 with all three controls LOW and commands
-D.MUTE HIGH. A synchronized startup sound can also enable this output.
-It keeps D.MUTE HIGH during playback, including after manual
-changes. On stop, standby, a new selection awaiting status, or a stale/lost
-link (3 seconds), it commands D.MUTE LOW but leaves U2, A.MUTE and RELAY
-unchanged. U2's existing LOW-control interlock is retained; a failed GPIO
-command is logged and retried. The physical mute level is not sensed.
+LOW. Once current UART status indicates playback or the startup sound, the
+controller enables U2 with all three controls LOW, then commands RELAY,
+A.MUTE and D.MUTE HIGH in that order. On stop, standby, a new selection
+awaiting status, or a stale/lost link (3 seconds), it commands D.MUTE,
+A.MUTE and RELAY LOW in that order, leaving U2 unchanged. Manual commands
+may be overridden by this policy. U2's LOW-control interlock is retained;
+failed commands are logged and retried, with best-effort LOW cleanup.
+These are output commands; physical levels, mute polarities and relay behavior
+have not been independently measured.
 Do not interpret the playback observation as validation of relay operation,
 startup power sequencing, reset safety or electrical margins.
 
@@ -124,10 +109,10 @@ be treated as physical enable states.
 
 | Audio GPIO | Function | Current firmware behavior |
 | --- | --- | --- |
-| 4 | ATT | LOW |
-| 5 | SHIFT | LOW |
-| 6 | LATCH | LOW |
-| 7 | INIT | LOW |
+| 4 | ATT | LOW idle; filter control data at startup |
+| 5 | SHIFT | LOW idle; filter control clock at startup |
+| 6 | LATCH | LOW idle; HIGH while startup words shift |
+| 7 | INIT | LOW at boot, then HIGH during filter initialization |
 | 15 | U7 digital audio output enable | LOW disabled at startup; HIGH after I2S setup |
 | 16 | U6 control buffer enable | LOW disabled at startup; HIGH after I2S setup |
 | 17 | BCKI | PCM I2S bit clock |
@@ -136,15 +121,27 @@ be treated as physical enable states.
 | 14 | S/PDIF out | Encoded digital audio |
 | 38 | Onboard RGB LED | Playback indicator on DevKitC-1 v1.1 |
 
-PCM output is configured as Philips I2S, 16-bit stereo at 48 kHz. The user
+The audio player converts its 48 kHz PCM stream to 32 kHz, 16-bit stereo
+left-justified PCM for the Sony; S/PDIF remains at 48 kHz. The tested
+32 kHz path produces clean audio on the measured analogue channel. The
+normal player automatically sends the measured filter-control words after
+clocking silence. See [chapter 7](07-audio-control-findings-and-plan.md).
+The PCM worker cannot block S/PDIF; queue drops and PCM write failures are
+reported as I2S write errors. The unauthenticated `/api/audio/pcm-silence`
+diagnostic selects normal output (mode 0), silent PCM without conversion
+(mode 1), or silent PCM with conversion (mode 2); it resets to mode 0 on reboot.
+The user
 confirmed LOW as the safe level for the four control signals and requested
 both audio buffers enabled after output setup. The owner states that U6/U7
 use inverting gates: GPIO LOW disables, HIGH enables. With the Sony isolated,
 the owner measured both GPIOs at 3 V and both /OE pins at approximately 0.5 V
 after audio initialization. Check the receiving chips' input limits; this
 measurement does not establish margins. External bias must hold the actual
-buffer enables disabled through reset and startup. Control-chip initialization
-and attenuation are not implemented.
+buffer enables disabled through reset and startup. The firmware assumes the
+Sony and the audio ESP power up together; it has no independent Sony
+power-good sensing or hardware interlock. Filter commands and INIT HIGH can
+enable sound: begin with the amplifier muted or at minimum. The diagnostic
+HTTP interface is unauthenticated and must only be used on a trusted network.
 
 ## Web interface
 
@@ -179,7 +176,7 @@ Audio diagnostics show the latest accepted UART status, including AirPlay and
 playback state, and a browser-local status-change log. An optional system log
 connects directly from the browser to the player address supplied by the user.
 Logs may contain sensitive information. Fresh playback status controls U2
-and D.MUTE as described above; A.MUTE and RELAY are not changed.
+and D.MUTE as described above.
 
 ## Controller production wiring
 
@@ -201,8 +198,9 @@ and requires an external pull-up to its supply; no reset pulse is generated.
 The user confirmed LOW as the safe startup level for both mute signals and
 relay OFF. U2 starts disabled. Enabling U2 requires all three control signals
 LOW; disabling U2 also commands them LOW. HIGH on a control signal requires U2
-enabled. Manual commands persist if the browser disconnects, per user choice,
-and reset to startup values on reboot. They are unauthenticated over HTTP:
+enabled. Playback policy overrides manual D.MUTE commands, but not A.MUTE or
+RELAY. Manual outputs persist if the browser disconnects. All reset to startup
+values on reboot. They are unauthenticated over HTTP:
 restrict access to a trusted network. Their output state is not measured.
 
 With the Sony isolated, the owner measured controller GPIO9/10/11 at 0 V
