@@ -1,0 +1,165 @@
+ARCHIVED BOARD NOTES: Pinout describes this PCB revision, not the current
+firmware. Its FLSTB/FLSDATA/FLSCLK GPIOs differ from split-controller-s3;
+see README.md before connecting hardware. Statements below about whether
+firmware exists or was tested reflect the date of the archived notes.
+
+DAR-1000ES v2 - current routed GPIO and hardware interface
+Updated 2026-11-20 from the saved schematic and PCB, including five-pin J8.
+
+This map supersedes the Nov17 reassignment/permutation notes. It includes
+the Nov19 SPDIF addition on audio GPIO14, five-position J11 and ON/SET on J8.
+Existing GPIO assignments are unchanged. Firmware has NOT been changed
+or tested.
+ESP J1/J3 below mean the dev-board header row, NOT the host connector J3.
+Read the physical header number and GPIO name, not symbol drawing order.
+
+HARDWARE ENABLE CONTRACT
+ENABLE_U2/U3/U4/U6/U7 are ACTIVE HIGH firmware requests.
+Initialize every request LOW before configuring data outputs; leave LOW
+during boot/reset. R7-R11 provide 100k pulldowns on these requests.
+Each AHCT00 NAND drives /OE LOW only when its request AND SONY_POWER_GOOD
+are HIGH. The corresponding buffer's four /OE pins share that output.
+The /OE nets have 10k pullups to LOCAL_5V, not to the ESP GPIO nets.
+Do not use the former active-low direct-GPIO /OE logic.
+
+CONTROLLER - U1-CONTROLLER1
+Signal          GPIO   ESP header   Buffer path / destination
+ENABLE_U2       11     J1.17        U8 interlock -> U2 /OE
+ENABLE_U3       10     J1.16        U8 interlock -> U3 /OE
+ENABLE_U4        9     J1.15        U8 interlock -> U4 /OE
+A.MUTE           4     J1.4         U2.2 -> U2.3 -> host J9.2
+D.MUTE           6     J1.6         U2.12 -> U2.11 -> host J9.3
+RELAY            5     J1.5         U2.9 -> U2.8 -> host J9.4
+FLGDATA          7     J1.7         U3.2 -> U3.3 -> host J3.2
+FLGCLK          15     J1.8         U3.9 -> U3.8 -> host J3.3
+FLCLEAR         16     J1.9         U3.12 -> U3.11 -> host J3.4
+FLSTB           17     J1.10        U4.2 -> U4.3 -> host J4.1
+FLSDATA         18     J1.11        U4.9 -> U4.8 -> host J4.2
+FLSCLK           8     J1.12        U4.12 -> U4.11 -> host J4.3
+TCA8418_SDA     42     J3.6         U5.JP4.5
+TCA8418_SCL     41     J3.7         U5.JP4.4
+TCA8418_RESET_N  1     J3.4         U5.JP4.7
+TCA8418_INT_N    2     J3.5         U5.JP4.6
+UART_TX         43     J3.2         audio GPIO44, J3.3
+UART_RX         44     J3.3         audio GPIO43, J3.2
+
+AUDIO - U6-AUDIO1
+Signal          GPIO   ESP header   Buffer path / destination
+ENABLE_U6       16     J1.9         U9 interlock -> U6 /OE
+ENABLE_U7       15     J1.8         U9 interlock -> U7 /OE
+ATT              4     J1.4         U6.12 -> U6.11 -> host J10.2
+SHIFT            5     J1.5         U6.9 -> U6.8 -> host J10.3
+LATCH            6     J1.6         U6.5 -> U6.6 -> host J10.4
+INIT             7     J1.7         U6.2 -> U6.3 -> host J10.5
+SPDIF           14     J1.20        U7.9 -> U7.8 -> host J11.1
+BCKI            17     J1.10        U7.12 -> U7.11 -> host J11.3
+DATA            18     J1.11        U7.2 -> U7.3 -> host J11.4
+LRCK             8     J1.12        U7.5 -> U7.6 -> host J11.5
+UART_TX         43     J3.2         controller GPIO44, J3.3
+UART_RX         44     J3.3         controller GPIO43, J3.2
+
+J8 ROWS 2 - FIVE-POSITION JST-XH
+Pin 1 OUT3 -> U5.JP4.12 / TCA R3 (unchanged logical assignment).
+Pin 2 OUT4 -> U5.JP4.11 / TCA R4 (unchanged logical assignment).
+Pin 3 OUT5 -> U5.JP4.10 / TCA R5 (unchanged logical assignment).
+Pin 4 ON   -> U5.JP4.9  / TCA R6 (formerly no-connect).
+Pin 5 SET  -> U5.JP4.8  / TCA R7 (formerly no-connect).
+Footprint: Connector_JST:JST_XH_S5B-XH-A_1x05_P2.50mm_Horizontal.
+J8 moved 5mm left along the same edge, without rotation, to clear J5.
+New pad centers: (107.9,123.2), (110.4,123.2), (112.9,123.2),
+(115.4,123.2), (117.9,123.2)mm. Use a five-position mating connector;
+the previous three-position housing/pad locations are no longer applicable.
+OUT3/OUT4/OUT5/ON/SET are individually marked beside their pins.
+J5, all ESP GPIO assignments and the latest manual J2 routing are preserved.
+Firmware must map ON/SET to TCA R6/R7; no firmware change was made.
+
+UART AND GPIO CONSTRAINTS
+Both inter-ESP links cross TX to RX and use 3.3V logic, not RS-232.
+GPIO43/44 are also the normal UART0/USB-UART-bridge pins. The actual
+dual-USB-C carrier wiring must be checked for another driver on RX,
+boot-log traffic and programming conflicts. No isolation or GPIO remap
+was added to resolve these risks; routing was deliberately preserved.
+GPIO41/42 are ordinary I/O when external pin-based JTAG is not reserved.
+No used host GPIO is on PSRAM-reserved 35/36/37, native USB 19/20,
+boot-strapping 0/3/45/46, or carrier-dependent RGB LED 38/48.
+The carrier pinout and internal power/EN/USB circuitry remain unverified.
+
+SPDIF AND J11
+J11 is now Connector_JST:JST_XH_S5B-XH-A_1x05_P2.50mm_Horizontal.
+Pin 1 SPDIF, pin 2 common GND, pin 3 BCKI, pin 4 DATA, pin 5 LRCK.
+The connector expands 2.5mm leftward. The former four pad centers and
+their signals stay in place, but their pin numbers increase by one.
+Use the matching five-position mating connector and the new pin order;
+the previous four-position cable assignment is no longer applicable.
+GPIO14 is the closest suitable spare on the audio ESP's inner row and
+is not a USB, PSRAM, RGB-LED or boot-strapping pin in this pinout.
+GPIO14 -> /SPDIF_3V3 -> U7.9 (3A); U7.8 (3Y) -> /SPDIF -> J11.1.
+The former U7.9 ground-only trace branch has been removed. U7.7 and
+J11.2 remain common GND; no ground-plane split was made.
+U7.10 remains on U7_OE_N: SPDIF and the PCM channels share ENABLE_U7
+and the Sony power-good interlock. Initialize data before enabling.
+The header provides 5V buffered logic for a compatible external optical
+transmitter. It is not an optical emitter or a 75-ohm coaxial SPDIF port.
+Verify transmitter input voltage compatibility and provide its required
+power separately; J11 has no dedicated supply pin.
+Firmware must generate encoded SPDIF on GPIO14; assigning the pin alone
+does not convert PCM/I2S into SPDIF. No firmware implementation is included.
+
+UNUSED BUFFER GATES
+Unused AHCT125 inputs U2.5, U3.5 and U4.5 connect to common GND.
+Their unused outputs U2.6, U3.6 and U4.6 remain unconnected.
+Do not connect these outputs to GND: their /OE signals are shared with
+working channels, so the gates may be enabled in normal operation.
+Unused NAND inputs are already grounded; unused NAND outputs stay open.
+
+SONY SENSE AND POWER
+Connector marking: J2 LOCAL +5V INPUT, pin 1 +5V / pin 2 GND.
+J12 SONY +5V SENSE IN / SENSE ONLY, pin 1 GND / pin 2 Sony switched +5V.
+PWR_FLAG declarations on LOCAL_5V, common GND and SONY_5V_SENSE tell
+ERC about the external sources; they do not add or connect supplies.
+The connector types are identical, so verify the printed function and
+polarity before plugging in either harness.
+J12 pin 1 = common GND; pin 2 = Sony switched 5V SENSE ONLY.
+Sony 5V sense and LOCAL_5V are separate nets; do not join their supplies.
+This v2 has ONE U10 MCP100-475DI/TO, not the two-supervisor v5 circuit.
+U10.2 senses Sony 5V; U10.3 is GND; U10.1 drives SONY_POWER_GOOD through
+R12 1k, with R13 100k to GND. Trip range is 4.50-4.75V; release delay
+150-700ms. SONY_POWER_GOOD is shared by the U8/U9 interlock banks.
+U10 footprint: DAR1000ES:MCP100_TO92_Wide_P2.54mm_D1.00mm.
+2.54mm pitch / 1.00mm holes / 1.70mm pads / 0.35mm annular rings.
+PRE-FORM the outer TO-92 leads from native 1.27mm to 2.54mm pitch before
+insertion; do not force the package into the board. Pin order, body
+center and orientation are unchanged; only local RESET/GND routing changed.
+This is the MCP100 voltage supervisor, not an interchangeable transistor.
+With valid local supplies/reference, a LOW request or LOW Sony-good
+disables the buffer; both HIGH enable it. This is not a guarantee of
+safe behavior during local brownout, every power sequence or a fault.
+JP1/JP2 require physical shunts to feed the respective ESP 5V headers.
+They do not provide USB/external-supply ORing or off-state isolation.
+Controller/audio grounds are intentionally common, not galvanic isolation.
+All ESP signals are 3.3V logic; AHCT outputs toward Sony are 5V logic.
+
+GROUND FILL AND BOARD MARKINGS
+Both copper layers now have filled common-GND zones. Floating-island
+removal is ALWAYS enabled. Eight tented 0.6/0.3mm GND vias stitch the
+layers near C4/C5/C7, U6/U7/U9 and the two small connector-ground regions.
+All fill regions connect through grounded plated pads/vias; none floats.
+C4.2, C5.1 and C7.2 contact GND fill on both layers, as do the respective
+U6.7, U7.7 and U9.7 ground pins. The C5 bottom thermal pocket has its own
+stitch to the opposite plane, resolving the initial starved thermal.
+GND is not split along either printed section divider.
+THT thermal reliefs use a 0.30mm gap and 0.40mm spokes.
+
+Connector J/JP reference fields are hidden on the PCB. Small module
+J1/J3/JP row identifiers are moved to F.Fab, not printed silkscreen.
+Schematic reference designators and pin numbers remain unchanged and
+are still used in this document.
+Use the printed DISPLAY/ROWS/COLUMN/DAC/D.AUDIO/SENSE connector names.
+Supply links are marked LINK, not a +5V/GND INPUT; J2 polarity is marked
++5V on pin 1 and GND on pin 2. Pin-1 pad/orientation graphics remain.
+
+J8 now has five pins and is shifted left; J2 has its requested polarity
+swap. The five-position J11 and SPDIF channel remain as documented.
+Other connector pin orders/positions and all ESP GPIO assignments remain
+unchanged. Hardware timing, power sequencing, UART sharing and
+actual SPDIF/audio/display/keypad operation need bench validation.

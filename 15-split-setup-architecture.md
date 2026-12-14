@@ -7,6 +7,11 @@
 > build is not byte-identical to that image. Observations below describe the
 > tested installation and do not by themselves validate this modified build.
 
+> **PCB v2 compatibility:** The supplied [PCB design](hardware/production-v2/README.md)
+> routes FLSTB, FLSDATA and FLSCLK to different GPIOs than the controller
+> firmware described below. Verify the actual hardware and any rework before
+> applying this firmware; the photo alone does not establish the PCB revision.
+
 ## Scope and current status
 
 The target is two ESP32-S3 N16R8 development boards: a front-panel controller

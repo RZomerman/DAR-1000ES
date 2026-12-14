@@ -1,0 +1,27 @@
+{
+  "source_pcb_sha256": "0c1bf75d5a618d5451672a0158db0b7af9c449b3c32a8dbfe0f075bd5c6deec4",
+  "zip_sha256": "b8cd2f590aea2706532f8d7ca113555b8ebfda1464d5d548d8edef9d4333f3d6",
+  "files": {
+    "DAR-1000ES-v2-B_Cu.gbl": "c74ac7c827aad7ac9f5bf0719c35ffe2e607b10c54df30838b1afc8b40097fd5",
+    "DAR-1000ES-v2-B_Mask.gbs": "40770750b3ae51cb4871df5eb01634596d22a15aa309690b99d476d7f534c362",
+    "DAR-1000ES-v2-B_Silkscreen.gbo": "1d05a7c9ce768f5fa86141133e82d0484fcb0603a11931be62a983d9970167e5",
+    "DAR-1000ES-v2-Edge_Cuts.gm1": "78d2b4bfb91769573c4e822ff103082f2e431b920549329bab980c08a911dd56",
+    "DAR-1000ES-v2-F_Cu.gtl": "2b0a5ee0d90b67a7a7552c64933cca1043e9e67abe3491e18a478cddd6eedb3a",
+    "DAR-1000ES-v2-F_Mask.gts": "7595c703a83d1d8c12acf804f842d38532033ec4e26c23a43d6e09fe2a9e8b50",
+    "DAR-1000ES-v2-F_Silkscreen.gto": "c024d073f6e16a3bb762784bfde120796911eaf28512a4ba40e1badb251bc014",
+    "DAR-1000ES-v2-NPTH.drl": "01a89178d70c65b18904b638ef00e3751faf677e642c39414916c72b4340d487",
+    "DAR-1000ES-v2-PTH.drl": "567175149c7b8a7df0b4812ca8042d704814d9d01c3750cf79b69be792a1ab5f"
+  },
+  "status": "BARE PCB PROTOTYPE / NOT FUNCTIONALLY QUALIFIED",
+  "order": {
+    "layers": 2,
+    "material": "FR-4",
+    "thickness_mm": 1.6,
+    "copper_oz": 1,
+    "outline_mm": [
+      210,
+      100
+    ]
+  },
+  "source_project_unchanged": true
+}

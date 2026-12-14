@@ -1,0 +1,30 @@
+DAR-1000ES v2 - JLCPCB bare-PCB prototype order
+
+Upload DAR-1000ES-v2-JLCPCB-UPLOAD-20261123.zip.
+The ZIP contains seven Gerbers and two Excellon drill files, not project
+files or documentation. No BOM, placement file or stencil is required
+for this through-hole bare-board order. PCB assembly is NOT included.
+
+Select:
+  Material: FR-4
+  Layers: 2
+  Dimensions: 210 x 100mm (confirm detected outline)
+  Thickness: 1.6mm
+  Finished copper: 1oz
+  Soldermask: green, both sides
+  Silkscreen: white
+  Surface finish: lead-free HASL, or ENIG if preferred
+  No controlled impedance, castellations or edge plating
+  No stencil / no SMT assembly
+
+Inspect both copper layers, masks, silk, closed outline and drilling in
+JLCPCB's viewer. Confirm six 3.4mm nonplated mounting holes and ensure
+any manufacturer order number does not obscure connector labels or pads.
+This export uses the current saved board, not the older November20 ZIP.
+
+Current PCB DRC/parity: no violations and no unconnected items.
+This does NOT resolve the schematic ERC/carrier-model findings or qualify
+electrical operation. Carrier geometry/pinout, USB/external power safety,
+Sony power sequencing, firmware and component selection still need review.
+MCP100-475DI/TO U10 requires its outer leads pre-formed from1.27mm to2.54mm.
+Order only a prototype quantity, not a production or assembled-board run.

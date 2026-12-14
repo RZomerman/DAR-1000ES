@@ -13,6 +13,7 @@ to the installed images and have not been independently installed on the unit.
 ## Start here
 
 - [Split architecture, wiring, controls, Wi-Fi and safety](15-split-setup-architecture.md)
+- [PCB v2 design, fabrication settings and assembled-board photo](hardware/production-v2/README.md)
 - [Keypad mapping](14-keypad-mapping.md) and [startup procedure](18-startup-procedure.md)
 - [Display driver operating guide](13-screen-driver-operating-guide.md)
 
@@ -21,6 +22,8 @@ reset, loss of power or a fault. Verify external buffer-disable bias, isolation,
 power sequencing and signal levels before connecting hardware. Never connect
 USB power and Sony 5 V simultaneously without verified isolation/ORing. See
 the safety section of the split guide before flashing or rewiring.
+The supplied PCB v2 routes three display signals differently from the published
+controller firmware; see its compatibility warning before use.
 
 ## Build and configure
 
