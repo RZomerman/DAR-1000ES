@@ -10,6 +10,8 @@ typedef struct {
   size_t metadata_remaining;
   size_t metadata_length;
   bool awaiting_length;
+  bool artwork_updated;
+  char artwork_url[512];
   char block[4081];
 } icy_metadata_t;
 

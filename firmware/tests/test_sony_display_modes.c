@@ -9,13 +9,13 @@ int main(void) {
       .title = "Artist - A song title longer than twenty-two characters",
       .station = "Example FM", .source = "Radio", .codec = "MP3",
       .bitrate = "192", .genre = "Mixed", .url = "https://example.com/live.mp3",
-      .ip = "172.16.5.207", .sample_rate = 44100, .channels = 2,
+      .ip = "192.0.2.3", .sample_rate = 44100, .channels = 2,
       .receiving = true};
   char text[768];
   const char *expected[] = {
       metadata.title, "Radio - Example FM", "MP3 44.1 kHz STEREO",
       "192 kbps", "Genre: Mixed", "URL: https://example.com/live.mp3",
-      "ESP IP: 172.16.5.207", "", "", ""};
+      "ESP IP: 192.0.2.3", "", "", ""};
   for (unsigned mode = 0; mode < SONY_DISPLAY_MODE_COUNT; ++mode) {
     sony_display_mode_text((sony_display_mode_t)mode, text, sizeof(text), &metadata);
     assert(!strcmp(text, expected[mode]));
@@ -71,15 +71,19 @@ int main(void) {
       .setup_ns=500, .clock_low_ns=1000, .clock_high_ns=1000,
       .strobe_ns=5000, .latch_guard_ns=10000,
       .blank_before_ns=10000, .blank_after_ns=10000,
-      .on_ns=58500, .off_ns=104000, .pulses=1};
+      .on_ns=140375, .off_ns=22125, .pulses=1};
   sony_timing_t original = timing;
-  const unsigned on[] = {93625, 109250, 124750, 78000, 58500};
+  const unsigned on[] = {0, 78000, 109125, 140375};
+  const unsigned duty[] = {0, 100, 140, 180};
   size_t slot_samples = sony_timing_info(&timing).slot_samples;
-  for (unsigned i = 0; i < 10; ++i) {
+  for (unsigned i = 0; i < 8; ++i) {
     assert(sony_display_dim_next(&timing));
-    assert(sony_display_dim_level(&timing) == (int)(i % 5));
+    assert(sony_display_dim_level(&timing) == (int)(i % 4));
     assert(sony_timing_info(&timing).slot_samples == slot_samples);
-    assert(timing.on_ns == on[i % 5]);
+    assert(timing.on_ns == on[i % 4]);
+    assert((uint64_t)timing.on_ns * 10000 <=
+           (uint64_t)sony_timing_info(&timing).cycle_samples *
+               SONY_TIMING_TICK_NS * duty[i % 4]);
     assert(timing.on_ns + timing.off_ns == 162500);
     sony_timing_t edges = timing;
     edges.on_ns = original.on_ns;
@@ -89,7 +93,7 @@ int main(void) {
   timing.on_ns = 39000;
   timing.off_ns = 123500;
   assert(sony_display_dim_level(&timing) == -1);
-  assert(sony_display_dim_next(&timing) && timing.on_ns == 93625);
+  assert(sony_display_dim_next(&timing) && timing.on_ns == 78000);
   for (unsigned i = 0; i < 4; ++i) {
     sony_timing_t invalid = original;
     if (i == 0) invalid.hold = 1;

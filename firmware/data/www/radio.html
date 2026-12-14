@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/favicon.ico?v=es1" type="image/x-icon">
 <title>Internet Radio &amp; AirPlay</title>
 <script>
 (() => {
@@ -94,20 +95,128 @@ dl { display: grid; grid-template-columns: 140px 1fr; gap: 8px 16px; margin-bott
 dt { color: var(--cp-text-muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 480px) { main { margin-top: 20px; } .card { padding: 20px; } }
+/* ES catalogue-inspired interface */
+:root, html[data-theme="dark"] {
+  color-scheme: light;
+  --cp-bg:#faf8f2; --cp-bg-elevated:#fff; --cp-surface:#fff;
+  --cp-surface-soft:#f5f1e7; --cp-border:#e5dfd1; --cp-border-strong:#a79c87;
+  --cp-text:#1b1814; --cp-text-muted:#716b60; --cp-text-soft:#857c6c;
+  --cp-accent:#a58a4e; --cp-accent-hover:#806b3c; --cp-accent-soft:#f3ecd9;
+  --cp-accent-fg:#fff; --cp-link:#806b3c; --cp-danger:#a5332a;
+}
+html { scroll-behavior:smooth; }
+body { font-family:"Helvetica Neue",Arial,sans-serif; }
+.mast { position:sticky; top:0; z-index:5; display:flex; align-items:center;
+  gap:24px; padding:16px 4%; background:#221f1c; color:#f5f0e2;
+  border-bottom:1px solid #aa9564; }
+.brand { color:#fff; font:700 29px Georgia,serif; letter-spacing:.16em; }
+.identity { padding-left:20px; border-left:1px solid #867652; font-size:11px;
+  letter-spacing:.2em; text-transform:uppercase; color:#d5c59d; }
+.identity em { display:block; font:italic 14px Georgia,serif; letter-spacing:0;
+  text-transform:none; color:#c8bda7; }
+.mast nav { margin-left:auto; display:flex; flex-wrap:wrap; gap:20px; }
+.mast a { color:#e4dac3; font-size:11px; text-decoration:none; text-transform:uppercase; letter-spacing:.18em; }
+.mast a:hover { color:#fff; text-decoration:underline; }
+main { max-width:1420px; margin:0 auto; padding:58px 4% 80px; }
+.section-title { margin:0 0 34px; padding-bottom:18px; border-bottom:1px solid #1b1814;
+  font-size:42px; font-weight:400; letter-spacing:-.03em; }
+.section-title em { display:block; color:#a58a4e; font:italic 20px Georgia,serif; letter-spacing:0; }
+.now-layout { display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); gap:6%; align-items:start; }
+.cover { aspect-ratio:1; position:relative; overflow:hidden; display:grid; place-items:center;
+  background:conic-gradient(from 25deg,#f7edcf,#b7a16d,#eee0b9,#aa925c,#f7edcf);
+  box-shadow:0 24px 40px #786c4f35; }
+.cover:before, .cover:after { content:""; position:absolute; border:2px solid #8e79452c; border-radius:50%; width:44%; aspect-ratio:1; }
+.cover:after { width:27%; }
+.cover-placeholder { font:italic 42px Georgia,serif; color:#4f432c; }
+.cover img { position:absolute; width:100%; height:100%; object-fit:cover; z-index:1; }
+.cover img[hidden] { display:none; }
+.eyebrow { color:#a58a4e; text-transform:uppercase; letter-spacing:.25em; font-size:12px; }
+.now-copy .track { margin:18px 0 4px; font-size:clamp(30px,4vw,55px); line-height:1.13; font-weight:400; }
+.now-copy #track-artist { font:italic 22px Georgia,serif; color:#716b60; }
+.now-copy .status { font-size:16px; font-weight:400; }
+.now-copy .card { padding:0; margin:0; border:0; background:transparent; }
+.now-copy dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0; margin:28px 0 0; border-top:1px solid #1b1814; }
+.now-copy dt, .now-copy dd { padding:12px 10px 0 0; }
+.now-copy dt { font-size:10px; text-transform:uppercase; letter-spacing:.16em; }
+.now-copy dd { padding-bottom:12px; border-bottom:1px solid #e5dfd1; }
+.now-copy #detail, .now-copy #metadata-note { font-size:14px; }
+.card { border-radius:0; padding:28px; }
+.card h2 { font-weight:400; letter-spacing:.08em; }
+button, input, select { border-radius:0; }
+button.primary, button[aria-pressed="true"] { background:#211d19; border-color:#211d19; color:#fff; }
+button { padding:12px 16px; }
+input { background:#fff; }
+#presets-table { width:100%; border-collapse:collapse; }
+#presets-table th, #presets-table td { text-align:left; padding:6px; vertical-align:middle; }
+#presets-table th { color:#a58a4e; font-weight:400; }
+#presets-table input { margin:0; }
+.preset-actions { display:flex; gap:6px; }
+.presets-intro { max-width:680px; }
+.utility-links { margin:24px 0; font-size:14px; }
+@media (max-width:760px) {
+  .mast { flex-wrap:wrap; gap:12px; padding:14px 5%; }
+  .mast nav { width:100%; margin:0; gap:15px; }
+  .identity { margin-left:auto; }
+  main { padding:36px 5% 60px; }
+  .section-title { font-size:34px; }
+  .now-layout { grid-template-columns:1fr; gap:32px; }
+  .cover { max-width:560px; }
+  #presets-table, #presets-table tbody, #presets-table tr, #presets-table td { display:block; }
+  #presets-table thead { display:none; }
+  #presets-table tr { padding:18px 0; border-bottom:1px solid #e5dfd1; }
+  #presets-table th { display:block; padding:4px 6px; }
+  .preset-actions { flex-wrap:wrap; }
+}
 </style>
 </head>
 <body>
+<header class="mast">
+  <span class="brand">SONY</span>
+  <span class="identity">Extremely High Standard<em>Internet Radio &amp; AirPlay</em></span>
+  <nav aria-label="Main navigation">
+    <a href="/">Now playing</a><a href="/presets">Presets</a>
+    <a href="/airplay">AirPlay</a><a href="/settings">Settings</a>
+  </nav>
+</header>
 <main>
-<h1 id="page-title">Internet Radio &amp; AirPlay</h1>
-<p><a href="/screen">Sony display editor / timing laboratory</a></p>
-<p><a href="/screen?demo=1#travel-demo">Travel demo / virtual DAR-1000ES front panel</a></p>
-<p class="muted" id="output-pin">Optical S/PDIF &middot; 48 kHz stereo</p>
-<p class="muted" id="i2s-output" hidden></p>
-<section class="card" aria-label="Playback status" aria-live="polite">
+<div id="page-now">
+<h1 id="page-title" class="section-title"><em>The joy of listening</em>Now Playing</h1>
+<section id="now-playing" class="now-layout" aria-label="Now playing">
+<div class="cover">
+  <span class="cover-placeholder" id="art-placeholder" aria-hidden="true">ES</span>
+  <img id="album-art" alt="Album artwork" hidden>
+</div>
+<div class="now-copy">
+<p class="eyebrow" id="now-source">Internet radio</p>
+<div class="card" aria-label="Playback status" aria-live="polite">
   <div class="status" id="source">Connecting to the streamer...</div>
   <p id="detail" class="muted">NPO Radio 2 is the default on every boot.</p>
   <p id="error" role="alert" hidden></p>
+</div>
+<div class="card" aria-live="polite">
+  <p class="track" id="track-title">Waiting for stream information...</p>
+  <p id="track-artist" hidden></p>
+  <p id="track-album" class="muted" hidden></p>
+  <p id="metadata-note" class="muted"></p>
+  <dl>
+    <dt>Station / source</dt><dd id="stream-name">&mdash;</dd>
+    <dt>Audio format</dt><dd id="stream-format">&mdash;</dd>
+    <dt>Bitrate</dt><dd id="stream-bitrate">&mdash;</dd>
+    <dt>Station genre</dt><dd id="stream-genre">&mdash;</dd>
+    <dt>Optical output</dt><dd>48 kHz &middot; stereo &middot; 16-bit PCM</dd>
+    <dt>Stream URL</dt><dd id="stream-url">&mdash;</dd>
+  </dl>
+</div>
+</div>
 </section>
+<details class="utility-links">
+  <summary>Output and display details</summary>
+  <p class="muted" id="output-pin">Optical S/PDIF &middot; 48 kHz stereo</p>
+  <p class="muted" id="i2s-output" hidden></p>
+  <div id="screen-links">
+    <p><a href="/screen">Sony display editor / timing laboratory</a></p>
+    <p><a href="/screen?demo=1#travel-demo">Travel demo / virtual DAR-1000ES front panel</a></p>
+  </div>
 <section class="card" id="sony-controls" hidden>
   <h2>Sony manual controls</h2>
   <p class="muted">Levels are ESP output commands, not measured Sony voltages.
@@ -160,21 +269,6 @@ dd { margin: 0; overflow-wrap: anywhere; }
   <button type="button" id="replay-startup">Replay captured startup once</button>
   <p id="control-error" role="alert" hidden></p>
 </section>
-<section class="card" aria-label="Now playing" aria-live="polite">
-  <h2>Now playing</h2>
-  <p class="track" id="track-title">Waiting for stream information...</p>
-  <p id="track-artist" hidden></p>
-  <p id="track-album" class="muted" hidden></p>
-  <p id="metadata-note" class="muted"></p>
-  <dl>
-    <dt>Stream / source</dt><dd id="stream-name">&mdash;</dd>
-    <dt>Audio format</dt><dd id="stream-format">&mdash;</dd>
-    <dt>Bitrate</dt><dd id="stream-bitrate">&mdash;</dd>
-    <dt>Station genre</dt><dd id="stream-genre">&mdash;</dd>
-    <dt>Optical output</dt><dd>48 kHz &middot; stereo &middot; 16-bit PCM</dd>
-    <dt>Stream URL</dt><dd id="stream-url">&mdash;</dd>
-  </dl>
-</section>
 <section class="card" id="vfd-controls" hidden>
   <h2>Sony display</h2>
   <p>Uses all 22 matrices; titles longer than 22 characters scroll on the ESP.
@@ -189,7 +283,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     <option value="station_genre">Station Genre</option>
     <option value="stream_url">StreamURL</option>
     <option value="esp_ip">ESP IP address</option>
-    <option value="equalizer">Equalizer &mdash; stereo spectrum, 11 bands per channel</option>
+    <option value="equalizer">Equalizer &mdash; combined L+R spectrum, 22 bands</option>
     <option value="vu_stereo">Stereo VU &mdash; upper LEFT / lower RIGHT</option>
     <option value="vu_center">Center-out VU &mdash; LEFT / RIGHT</option>
   </select>
@@ -236,6 +330,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
     Only start after the Sony is powered and the isolated display outputs are ready.</p>
   <p id="vfd-error" role="alert" hidden></p>
 </section>
+</details>
+</div>
+<div id="page-presets" hidden>
+<h1 class="section-title"><em>Sixteen stations, one touch</em>Presets</h1>
 <section class="card">
   <h2>Radio stations</h2>
   <div class="stations">
@@ -244,14 +342,14 @@ dd { margin: 0; overflow-wrap: anywhere; }
     <button type="button" data-station="1" aria-pressed="false">BNR Radio</button>
     <button type="button" data-station="3" aria-pressed="false">SLAM! FM</button>
   </div>
-  <p class="muted" id="airplay-selection">While AirPlay is connected, your selection is queued for when you disconnect.</p>
+  <p class="muted" id="airplay-selection">Tuning a station returns to radio. New AirPlay playback takes over automatically; pausing stays silent.</p>
 </section>
-<section class="card">
-  <h2>Buttons 1–16</h2>
-  <p class="muted">Assign a name and a direct HTTP/HTTPS MP3 or AAC stream URL to each
-    physical button. Clear both fields and save to unassign a button. Keypad
-    scanning must be enabled on the <a href="/keypad">keypad page</a>.</p>
-  <div style="overflow-x:auto"><table>
+<section class="card" id="preset-section">
+  <h2>Sixteen stations, one touch</h2>
+  <p class="muted presets-intro">Assign a name and a direct HTTP/HTTPS MP3 or AAC stream URL.
+    Save before playing a preset. Clear both fields and save to unassign it.</p>
+  <p class="muted" id="preset-sync"></p>
+  <div style="overflow-x:auto"><table id="presets-table">
     <thead><tr><th>Button</th><th>Station</th><th>Stream URL</th><th></th></tr></thead>
     <tbody id="presets"></tbody>
   </table></div>
@@ -267,16 +365,28 @@ dd { margin: 0; overflow-wrap: anywhere; }
   </form>
   <p><small>HTTP/HTTPS MP3 or AAC (ADTS), 32 / 44.1 / 48 kHz. Not a website, playlist, HLS or Spotify link. The URL is saved; boot still starts NPO Radio 2.</small></p>
 </section>
+</div>
+<div id="page-airplay" hidden>
+<h1 class="section-title"><em>From your Apple device</em>AirPlay</h1>
+<p id="airplay-unavailable" class="muted" hidden>AirPlay is not available on this device.</p>
 <section class="card" id="airplay-help">
   <h2>Stream from your phone or Mac</h2>
   <p>Select this receiver in your app's AirPlay audio menu on the same Wi-Fi network.
     Radio stops while AirPlay is connected and resumes when you disconnect.
     Pausing AirPlay keeps the connection.</p>
+  <p id="airplay-status" role="status">Checking AirPlay status...</p>
+  <button type="button" class="primary" id="airplay-disconnect" disabled>Cancel AirPlay &amp; return to radio</button>
+  <p id="airplay-error" role="alert" hidden></p>
   <p class="muted">Bluetooth audio is not supported by the ESP32-S3.</p>
   <a href="/settings">Wi-Fi &amp; receiver settings</a>
 </section>
+</div>
 </main>
 <script>
+const page = window.location.pathname === "/presets" ? "presets" :
+  window.location.pathname === "/airplay" ? "airplay" : "now";
+for (const name of ["now", "presets", "airplay"])
+  document.getElementById("page-" + name).hidden = name !== page;
 const source = document.getElementById("source");
 const detail = document.getElementById("detail");
 const error = document.getElementById("error");
@@ -285,54 +395,108 @@ const buttons = [...document.querySelectorAll("[data-station], #custom-play")];
 const controlButtons = [...document.querySelectorAll("[data-control]")];
 const replayButton = document.getElementById("replay-startup");
 let busy = false;
+let airplayDisconnecting = false;
 let urlLoaded = false;
 const presetRows = document.getElementById("presets");
+const presetDirty = Array(17).fill(false);
+const presetSaving = Array(17).fill(false);
+let presetsLoading = false, presetsEpoch = 0;
 presetRows.innerHTML = Array.from({length:16}, (_, index) => {
   const n = index + 1;
   return `<tr><th scope="row">${n}</th><td><input id="preset-name-${n}" aria-label="Button ${n} station name" maxlength="63"></td>` +
     `<td><input id="preset-url-${n}" aria-label="Button ${n} stream URL" maxlength="511" placeholder="https://example.com/live.mp3"></td>` +
-    `<td><button type="button" id="preset-save-${n}">Save</button></td></tr>`;
+    `<td><div class="preset-actions"><button type="button" id="preset-play-${n}">Play</button>` +
+    `<button type="button" id="preset-save-${n}">Save</button></div><small id="preset-pending-${n}"></small></td></tr>`;
 }).join("");
 async function loadPresets() {
+  if (presetsLoading) return;
+  presetsLoading = true;
+  const epoch = presetsEpoch;
   try {
     const response = await fetch("/api/radio/presets", {cache:"no-store", signal:AbortSignal.timeout(8000)});
     if (!response.ok) throw new Error(await response.text());
     const presets = await response.json();
     if (!Array.isArray(presets) || presets.length !== 16) throw new Error("Invalid preset response");
+    if (epoch !== presetsEpoch) return;
+    const connected = response.headers.get("X-Preset-Controller");
+    document.getElementById("preset-sync").textContent = connected === "online" ?
+      "Controller connected; presets are synchronizing." : connected === "offline" ?
+      "Controller offline; saved changes will sync when it reconnects." : "";
     for (const preset of presets) {
-      document.getElementById("preset-name-" + preset.number).value = preset.name;
-      document.getElementById("preset-url-" + preset.number).value = preset.url;
+      if (!presetDirty[preset.number] && !presetSaving[preset.number]) {
+        document.getElementById("preset-name-" + preset.number).value = preset.name;
+        document.getElementById("preset-url-" + preset.number).value = preset.url;
+      }
+      document.getElementById("preset-pending-" + preset.number).textContent =
+        preset.pending ? "Waiting to sync" : "";
     }
   } catch (err) { document.getElementById("preset-status").textContent = err.message; }
+  finally { presetsLoading = false; }
 }
 async function savePreset(n) {
   const status = document.getElementById("preset-status");
   const button = document.getElementById("preset-save-" + n);
+  const nameInput = document.getElementById("preset-name-" + n);
+  const urlInput = document.getElementById("preset-url-" + n);
+  const name = nameInput.value.trim(), url = urlInput.value.trim();
   button.disabled = true;
+  presetSaving[n] = true;
+  ++presetsEpoch;
   try {
     const response = await fetch("/api/radio/presets", {
       method:"POST", headers:{"Content-Type":"application/json"}, signal:AbortSignal.timeout(8000),
-      body:JSON.stringify({number:n, name:document.getElementById("preset-name-" + n).value.trim(),
-        url:document.getElementById("preset-url-" + n).value.trim()})
+      body:JSON.stringify({number:n, name, url})
     });
     if (!response.ok) throw new Error(await response.text());
+    if (nameInput.value.trim() === name && urlInput.value.trim() === url) presetDirty[n] = false;
+    ++presetsEpoch;
     status.textContent = "Button " + n + " saved.";
+  } catch (err) { status.textContent = err.message; }
+  finally { presetSaving[n] = false; button.disabled = false; loadPresets(); }
+}
+async function playPreset(n) {
+  const status = document.getElementById("preset-status");
+  const button = document.getElementById("preset-play-" + n);
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/radio/play-preset", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      signal:AbortSignal.timeout(8000), body:JSON.stringify({number:n})
+    });
+    if (!response.ok) throw new Error(await response.text());
+    render(await response.json());
+    status.textContent = "Playing preset " + n + ".";
   } catch (err) { status.textContent = err.message; }
   finally { button.disabled = false; }
 }
-for (let n = 1; n <= 16; ++n)
+for (let n = 1; n <= 16; ++n) {
+  for (const field of ["name", "url"])
+    document.getElementById("preset-" + field + "-" + n).addEventListener("input", () => { presetDirty[n] = true; });
   document.getElementById("preset-save-" + n).addEventListener("click", () => savePreset(n));
-loadPresets();
+  document.getElementById("preset-play-" + n).addEventListener("click", () => playPreset(n));
+}
+if (page === "presets") {
+  loadPresets();
+  setInterval(() => { if (!document.hidden) loadPresets(); }, 5000);
+}
 function showError(message) {
   error.textContent = message;
   error.hidden = !message;
 }
 function render(state) {
+  screenAvailable = state.screen_available !== false;
+  document.getElementById("screen-links").hidden = !screenAvailable;
   const airplayAvailable = state.airplay_available !== false;
   document.getElementById("airplay-help").hidden = !airplayAvailable;
+  document.getElementById("airplay-unavailable").hidden = airplayAvailable;
   document.getElementById("airplay-selection").hidden = !airplayAvailable;
-  document.getElementById("page-title").textContent =
-    airplayAvailable ? "Internet Radio & AirPlay" : "DAR-1000ES Internet Radio";
+  const airplayConnected = state.source === "AirPlay";
+  const cancelSupported = state.airplay_cancel_supported === true;
+  document.getElementById("airplay-status").textContent = !cancelSupported && airplayAvailable ?
+    "Use the audio player's AirPlay page to disconnect the sender." :
+    airplayConnected ? "AirPlay connected." : "Waiting for an AirPlay sender.";
+  document.getElementById("airplay-disconnect").disabled =
+    !airplayConnected || !cancelSupported || airplayDisconnecting;
   document.getElementById("output-pin").textContent =
     "Optical S/PDIF on GPIO" + state.spdif_gpio + " \u00b7 48 kHz stereo";
   const i2s = state.i2s_output;
@@ -361,6 +525,9 @@ function render(state) {
     (state.airplay?.playing ? "Playing" : "Paused / waiting for audio") +
       " \u00b7 After disconnect: " + state.station : "Radio \u00b7 NPO Radio 2 on boot";
   const track = state.now_playing || {};
+  document.getElementById("now-source").textContent =
+    state.source === "AirPlay" ? "AirPlay" : "Internet radio";
+  renderArtwork(track.artwork_url);
   document.getElementById("track-title").textContent = track.title || "Song information unavailable";
   for (const field of ["artist", "album"]) {
     const element = document.getElementById("track-" + field);
@@ -391,6 +558,51 @@ function render(state) {
   if (!urlLoaded) { urlInput.value = state.custom_url || ""; urlLoaded = true; }
   showError(state.source === "AirPlay" ? "" : state.error);
 }
+let artworkUrl = "";
+function renderArtwork(value) {
+  let url = "";
+  if (typeof value === "string" && value) {
+    try {
+      const parsed = new URL(value, window.location.href);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") url = parsed.href;
+    } catch {}
+  }
+  if (url === artworkUrl) return;
+  artworkUrl = url;
+  const image = document.getElementById("album-art");
+  image.hidden = true;
+  document.getElementById("art-placeholder").hidden = false;
+  if (url) image.src = url;
+  else image.removeAttribute("src");
+}
+document.getElementById("album-art").addEventListener("load", event => {
+  if (event.target.src !== artworkUrl) return;
+  event.target.hidden = false;
+  document.getElementById("art-placeholder").hidden = true;
+});
+document.getElementById("album-art").addEventListener("error", event => {
+  event.target.hidden = true;
+  document.getElementById("art-placeholder").hidden = false;
+});
+document.getElementById("airplay-disconnect").addEventListener("click", async () => {
+  const button = document.getElementById("airplay-disconnect");
+  const message = document.getElementById("airplay-error");
+  airplayDisconnecting = true;
+  button.disabled = true;
+  message.hidden = true;
+  try {
+    const response = await fetch("/api/airplay/disconnect", {
+      method:"POST", signal:AbortSignal.timeout(8000)
+    });
+    if (!response.ok) throw new Error(await response.text() || "Disconnect failed");
+    document.getElementById("airplay-status").textContent = "Disconnecting AirPlay...";
+  } catch (err) {
+    message.textContent = err.message;
+    message.hidden = false;
+  } finally {
+    airplayDisconnecting = false;
+  }
+});
 async function request(options) {
   const response = await fetch("/api/radio", {cache: "no-store", ...options,
     signal: AbortSignal.timeout(8000)});
@@ -470,6 +682,7 @@ function screenTiming(percent) {
     pulses:1, hold:0, slot:0, pair:0, alternate_ms:0, alternate_blank_steps:0};
 }
 let screenState;
+let screenAvailable = true;
 let screenBusy = false;
 let screenStopPending = false;
 const vfdStart = document.getElementById("vfd-start");
@@ -480,6 +693,9 @@ const vfdNextDim = document.getElementById("vfd-next-dim");
 const displayModes = ["now_playing", "stream_source", "audio_format", "bitrate",
   "station_genre", "stream_url", "esp_ip", "equalizer", "vu_stereo", "vu_center"];
 const graphicalModes = ["equalizer", "vu_stereo", "vu_center"];
+function radioDisplayProfile(profile) {
+  return profile === "ahct-v2" || profile === "production";
+}
 function renderScreen(state) {
   if (screenState && screenState.pin_profile !== state.pin_profile)
     vfdConfirm.checked = false;
@@ -499,9 +715,9 @@ function renderScreen(state) {
         (state.display_mode_label || "Following radio metadata")) : "Manual display scan") :
       "Stopped") +
     (state.running ? " \u00b7 " + (state.timing_grid_duty * 100).toFixed(3) + "% per grid" : "") +
-    (state.pin_profile !== "ahct-v2" ?
+    (!radioDisplayProfile(state.pin_profile) ?
       ". Select AHCT v2 in the timing laboratory while all six signals are disconnected." : "");
-  vfdStart.disabled = screenBusy || !vfdConfirm.checked || state.pin_profile !== "ahct-v2";
+  vfdStart.disabled = screenBusy || !vfdConfirm.checked || !radioDisplayProfile(state.pin_profile);
   vfdNextMode.disabled = vfdNextDim.disabled = vfdStart.disabled ||
     !state.running || !state.now_playing || !displayModes.includes(state.display_mode);
 }
@@ -517,7 +733,7 @@ async function screenCommand(stop, action) {
     if (stop) screenStopPending = true;
     return;
   }
-  if (!stop && (!vfdConfirm.checked || screenState?.pin_profile !== "ahct-v2"))
+  if (!stop && (!vfdConfirm.checked || !radioDisplayProfile(screenState?.pin_profile)))
     return;
   if (!stop && action && (!screenState.running || !screenState.now_playing))
     return;
@@ -556,7 +772,7 @@ vfdStop.addEventListener("click", () => screenCommand(true));
 vfdNextMode.addEventListener("click", () => screenCommand(false, "short_press"));
 vfdNextDim.addEventListener("click", () => screenCommand(false, "long_press"));
 async function pollScreen() {
-  if (!screenBusy) {
+  if (screenAvailable && !screenBusy) {
     try { renderScreen(await screenRequest()); }
     catch {
       screenState = undefined;
@@ -579,7 +795,7 @@ async function poll() {
   setTimeout(poll, 2500);
 }
 poll();
-pollScreen();
+if (page === "now") pollScreen();
 </script>
 </body>
 </html>

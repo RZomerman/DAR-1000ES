@@ -6,7 +6,7 @@
 
 enum {
   SONY_SPECTRUM_SIZE = 4096,
-  SONY_SPECTRUM_BANDS = 11,
+  SONY_SPECTRUM_BANDS = 22,
   SONY_SPECTRUM_COLUMNS = 22,
   SONY_SPECTRUM_RATE = 48000
 };
@@ -38,4 +38,3 @@ bool sony_vu_analyze(sony_vu_state_t *state, const int16_t *stereo, size_t frame
                      uint32_t rms[2], uint32_t peak[2], uint32_t held[2]);
 void sony_vu_frame(const uint32_t rms[2], const uint32_t peak[2],
                    const uint32_t held[2], bool center, uint64_t words[26]);
-void sony_search_frame(int64_t elapsed_us, uint64_t words[26]);

@@ -114,7 +114,7 @@ DISPLAY starts a stopped display in Now Playing, cycles the modes,
 and stops at OFF after Center-out VU. The next short press starts again at
 Now Playing. CHECK starts a stopped display in Stereo VU and does not change
 a running scan. Both restore the radio scan's brightness from before OFF;
-the initial default after reboot is 1.2%. Brightness memory is not persistent
+the current initial default after reboot is 1%. Brightness memory is not persistent
 across reboot. Either start requires the AHCT v2 profile. Press
 these buttons to start only after completing the hardware readiness steps
 above; neither Sony power nor AHCT `/OE` is sensed. Startup after reset
@@ -300,7 +300,9 @@ without splitting UTF-8 sequences.
 
 ### Display Mode and DIM controls (0.3.32)
 
-The radio webpage offers these modes in short-press cycle order:
+The radio webpage offers these modes. DISPLAY skips ESP IP address and
+Stereo VU (VU meter #1, left-to-right); both remain directly selectable
+through the webpage/API. The remaining modes retain this short-press order:
 
 | Mode | API `display_mode` | Matrix content |
 |---|---|---|
@@ -325,13 +327,14 @@ before the next metadata update.
 The bridge refreshes every 500 ms; DMA queueing adds the existing update latency.
 
 **Short press** advances once, with OFF after Center-out VU and Now Playing
-on the next press. **Long press** advances DIM through 1.2%, 1.4%, 1.6%,
-1%, and 0.75%, leaving the mode unchanged. The long-press action
+on the next press. **Long press** advances DIM through 0%, 1%, 1.4%,
+and 1.8%, leaving the mode unchanged. At 0% the scan remains active but
+CLEAR has no ON pulse; a further long press restores light. The long-press action
 fires once while the button is still held; release causes no second action.
 Only ON/OFF changes; transfer timing,
 slot duration, 26-slot scan and refresh rate are preserved. Nonstandard
-timings that cannot represent the target duty exactly in 125 ns ticks,
-or cannot retain valid ON/OFF limits, are rejected without changes.
+timings that cannot retain valid ON/OFF limits are rejected without changes.
+Nonzero duties are rounded down to the nearest 125 ns tick.
 The radio page offers these levels; the timing laboratory retains
 its separate diagnostic settings.
 
@@ -348,6 +351,12 @@ The hardware wiring/enable precautions still apply. Mode and DIM selections
 are not restored across reboot; boot remains AHCT v2 with output stopped.
 
 ### Option 1: stereo spectrum (0.3.29)
+
+The current Equalizer uses one combined L+R spectrum across all 22 matrices,
+low-to-high from left to right. It averages the channels' frequency-domain
+power rather than adding waveforms, so opposite-phase stereo does not cancel.
+VU modes remain separate left/right meters. The split-channel description
+below documents the earlier implementation.
 
 Select **Equalizer -- stereo spectrum, 11 bands per channel** on the installed
 0.3.32 webpage, then press **Start / apply display**. On older versions'
@@ -446,7 +455,8 @@ Manual control and Stop still take ownership away from the radio.
 
 ### VU meters and station search (0.3.39)
 
-The Display Mode cycle also includes Stereo VU and Center-out VU. Both use
+The Display Mode cycle includes Center-out VU. Stereo VU remains available
+through the webpage/API and CHECK, but is skipped by DISPLAY. Both use
 300 ms decoded stereo RMS windows with a 0 dB reference of **−3 dBFS**,
 not the Sony's analogue output level. In Stereo VU, the upper three rows are
 LEFT and the lower three are RIGHT, separated by a blank row. Grid 20 is
@@ -458,10 +468,10 @@ not digital-clipping indicators. From 0.3.40, active blocks are fully
 five dots wide. A two-column marker follows the highest RMS bar level,
 holds for 0.3 seconds and then falls toward the current level. The marker
 is hidden within a fully lit block when it coincides with the bar.
-Brightness defaults to 1.2% per grid; the DIM cycle additionally offers 1.4%,
-1.6%, 1% and 0.75%. At 1.6% the nominal aggregate CLEAR duty is about 41.6%.
-Current and temperature limits are unmeasured; 1.6% is experimental and
-not electrically certified.
+Brightness defaults to 1% per grid; the DIM cycle offers 0%, 1%, 1.4%
+and 1.8%. At 1.8% the nominal aggregate CLEAR duty is about 46.8%.
+The user supplied a 1.8% full-screen limit; current, temperature, and
+connected display power sequencing have not been independently measured.
 
 While a station connects, the character matrices temporarily show scan slots
 2 and 6 for 300 ms each, then slots 10, 12, 13 and 14 for 100 ms each,
@@ -532,8 +542,8 @@ On an already authorized radio full scan, change only the mode or DIM with:
 Send each as a separate POST to `/api/screen`; disconnected tests can use
 `bench_confirmed:true` instead. Do not combine these controls with Start,
 profile, GPIO, word or timing changes. Status adds `display_mode`,
-`display_mode_label` and zero-based `dim_level` (0 through 4 for 1.2%, 1.4%,
-1.6%, 1% and 0.75%; -1 for a custom/noncompatible duty). Existing
+`display_mode_label` and zero-based `dim_level` (0 through 3 for 0%, 1%,
+1.4% and 1.8%; -1 for a custom/noncompatible duty). Existing
 `visualization` remains `now_playing` for text and `spectrum` for the
 Equalizer and VU modes.
 

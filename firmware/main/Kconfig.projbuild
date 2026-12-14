@@ -13,6 +13,23 @@ menu "Airplay ESP Configuration"
             starts. Chip4 GPIO5 /OE is held HIGH except during requested,
             finite mapping tests with Sony-side wires disconnected.
 
+    config SONY_AUDIO_PLAYER
+        bool "DAR-1000ES split audio player"
+        depends on SONY_UART_LINK && !SONY_UART_AUDIO_NODE && !SONY_SCREEN_BENCH
+        default n
+        help
+            Radio and AirPlay player with S/PDIF on GPIO14, PCM I2S on
+            GPIO17/18/8, and an RGB LED on GPIO38. U6 and U7 enable pins
+            remain inputs until their polarity is verified.
+
+    config SONY_SPLIT_CONTROLLER
+        bool "DAR-1000ES split front-panel controller"
+        depends on SONY_UART_LINK && SONY_SCREEN_BENCH && !SONY_AUDIO_PLAYER
+        default n
+        help
+            Send station selections to the audio player and display the
+            player's reported status instead of decoding radio locally.
+
     # Board configuration is now in components/boards/Kconfig.projbuild
 
     config SONY_SCREEN_BENCH

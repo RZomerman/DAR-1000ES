@@ -21,7 +21,7 @@
 #include "rtsp_server.h"
 #include "audio_output.h"
 #include "radio.h"
-#ifdef CONFIG_SONY_UART_LINK
+#if defined(CONFIG_SONY_UART_LINK)
 #include "sony_uart_link.h"
 #endif
 #ifdef CONFIG_SONY_SCREEN_BENCH
@@ -99,8 +99,32 @@ static esp_err_t serve_spiffs_file(httpd_req_t *req, const char *path,
 
 // API handlers
 static esp_err_t root_handler(httpd_req_t *req) {
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  if (!wifi_is_connected()) {
+#else
+  if (!wifi_is_connected() && !ethernet_is_connected()) {
+#endif
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "/settings");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, NULL, 0);
+  }
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  return serve_spiffs_file(req, "/spiffs/www/controller.html", "text/html");
+#else
+  return serve_spiffs_file(req, "/spiffs/www/radio.html", "text/html");
+#endif
+}
+
+static esp_err_t radio_page_handler(httpd_req_t *req) {
   return serve_spiffs_file(req, "/spiffs/www/radio.html", "text/html");
 }
+
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static esp_err_t controller_audio_page_handler(httpd_req_t *req) {
+  return serve_spiffs_file(req, "/spiffs/www/controller-audio.html", "text/html");
+}
+#endif
 
 #ifdef CONFIG_SONY_SCREEN_BENCH
 static esp_err_t screen_page_handler(httpd_req_t *req) {
@@ -123,13 +147,21 @@ static esp_err_t display_reference_handler(httpd_req_t *req) {
 #endif
 
 static esp_err_t settings_page_handler(httpd_req_t *req) {
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  return serve_spiffs_file(req, "/spiffs/www/controller-settings.html", "text/html");
+#else
   return serve_spiffs_file(req, "/spiffs/www/index.html", "text/html");
+#endif
 }
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static esp_err_t original_settings_page_handler(httpd_req_t *req) {
+  return serve_spiffs_file(req, "/spiffs/www/index.html", "text/html");
+}
+#endif
+
 static esp_err_t favicon_handler(httpd_req_t *req) {
-  httpd_resp_set_status(req, "204 No Content");
-  httpd_resp_send(req, NULL, 0);
-  return ESP_OK;
+  return serve_spiffs_file(req, "/spiffs/www/favicon.ico", "image/x-icon");
 }
 
 static esp_err_t logs_page_handler(httpd_req_t *req) {
@@ -285,12 +317,17 @@ static esp_err_t wifi_scan_handler(httpd_req_t *req) {
 
 static esp_err_t wifi_config_handler(httpd_req_t *req) {
   char content[512];
-  int ret = httpd_req_recv(req, content, sizeof(content) - 1);
-  if (ret <= 0) {
-    httpd_resp_send_500(req);
-    return ESP_FAIL;
+  if (!req->content_len || req->content_len >= sizeof(content)) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
   }
-  content[ret] = '\0';
+  size_t used = 0;
+  while (used < req->content_len) {
+    int ret = httpd_req_recv(req, content + used, req->content_len - used);
+    if (ret <= 0)
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+    used += ret;
+  }
+  content[used] = '\0';
 
   cJSON *json = cJSON_Parse(content);
   if (!json) {
@@ -302,19 +339,25 @@ static esp_err_t wifi_config_handler(httpd_req_t *req) {
   cJSON *password_json = cJSON_GetObjectItem(json, "password");
 
   cJSON *response = cJSON_CreateObject();
+  bool restart = false;
   if (ssid_json && cJSON_IsString(ssid_json)) {
     const char *ssid = cJSON_GetStringValue(ssid_json);
     const char *password = password_json && cJSON_IsString(password_json)
                                ? cJSON_GetStringValue(password_json)
                                : "";
 
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    sony_uart_settings_lock();
+#endif
     esp_err_t err = settings_set_wifi_credentials(ssid, password);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    if (err == ESP_OK) sony_uart_settings_changed();
+    sony_uart_settings_unlock();
+#endif
     if (err == ESP_OK) {
       cJSON_AddBoolToObject(response, "success", true);
       ESP_LOGI(TAG, "WiFi credentials saved. We are restarting...");
-      // Schedule restart
-      vTaskDelay(pdMS_TO_TICKS(1000));
-      esp_restart();
+      restart = true;
     } else {
       cJSON_AddBoolToObject(response, "success", false);
       cJSON_AddStringToObject(response, "error", esp_err_to_name(err));
@@ -331,17 +374,26 @@ static esp_err_t wifi_config_handler(httpd_req_t *req) {
   cJSON_Delete(json);
   cJSON_Delete(response);
 
+  if (restart) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+  }
   return ESP_OK;
 }
 
 static esp_err_t device_name_handler(httpd_req_t *req) {
   char content[256];
-  int ret = httpd_req_recv(req, content, sizeof(content) - 1);
-  if (ret <= 0) {
-    httpd_resp_send_500(req);
-    return ESP_FAIL;
+  if (!req->content_len || req->content_len >= sizeof(content)) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
   }
-  content[ret] = '\0';
+  size_t used = 0;
+  while (used < req->content_len) {
+    int ret = httpd_req_recv(req, content + used, req->content_len - used);
+    if (ret <= 0)
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+    used += ret;
+  }
+  content[used] = '\0';
 
   cJSON *json = cJSON_Parse(content);
   if (!json) {
@@ -354,7 +406,14 @@ static esp_err_t device_name_handler(httpd_req_t *req) {
 
   if (name_json && cJSON_IsString(name_json)) {
     const char *name = cJSON_GetStringValue(name_json);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    sony_uart_settings_lock();
+#endif
     esp_err_t err = settings_set_device_name(name);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    if (err == ESP_OK) sony_uart_settings_changed();
+    sony_uart_settings_unlock();
+#endif
     if (err == ESP_OK) {
       wifi_set_hostname(name);
       ethernet_set_hostname(name);
@@ -980,6 +1039,12 @@ static esp_err_t system_info_handler(httpd_req_t *req) {
   cJSON_AddStringToObject(info, "ip", ip_str);
   cJSON_AddStringToObject(info, "mac", mac_str);
   cJSON_AddStringToObject(info, "device_name", device_name);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  char controller_hostname[32];
+  sony_uart_controller_hostname(controller_hostname, sizeof(controller_hostname));
+  cJSON_AddStringToObject(info, "controller_hostname", controller_hostname);
+  cJSON_AddBoolToObject(info, "controller_settings_synced", sony_uart_settings_synced());
+#endif
   cJSON_AddBoolToObject(info, "wifi_connected", wifi_connected);
   cJSON_AddBoolToObject(info, "eth_connected", eth_connected);
   cJSON_AddNumberToObject(info, "free_heap", esp_get_free_heap_size());
@@ -1105,8 +1170,11 @@ static esp_err_t fs_upload_handler(httpd_req_t *req) {
     return ESP_FAIL;
   }
 
-  if (req->content_len == 0 || req->content_len > (size_t)(64 * 1024)) {
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Body required (max 64KB)");
+  bool startup_sound = !strcmp(path, "/spiffs/startup.pcm");
+  size_t max_size = startup_sound ? 1200000 : 64 * 1024;
+  if (req->content_len == 0 || req->content_len > max_size ||
+      (startup_sound && req->content_len != max_size)) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid upload size");
     return ESP_FAIL;
   }
 
@@ -1130,7 +1198,12 @@ static esp_err_t fs_upload_handler(httpd_req_t *req) {
                           "Receive failed");
       return ESP_FAIL;
     }
-    fwrite(buf, 1, (size_t)received, f);
+    if (fwrite(buf, 1, (size_t)received, f) != (size_t)received) {
+      fclose(f);
+      remove(path);
+      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write failed");
+      return ESP_FAIL;
+    }
     remaining -= (size_t)received;
   }
   fclose(f);
@@ -1339,8 +1412,14 @@ esp_err_t web_server_start(uint16_t port) {
 #endif
   config.lru_purge_enable = true; // Reclaim stale sockets when all are in use
   config.max_uri_handlers =
-      36; // Includes radio controls and the original settings page.
-#ifdef CONFIG_SONY_UART_LINK
+      39; // Includes radio controls and the original settings page.
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  config.max_uri_handlers += 2;
+#endif
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  config.max_uri_handlers += 5;
+#endif
+#if defined(CONFIG_SONY_UART_LINK) && !defined(CONFIG_SONY_AUDIO_PLAYER)
   config.max_uri_handlers += 2;
 #endif
 #ifdef CONFIG_SONY_SCREEN_BENCH
@@ -1358,6 +1437,9 @@ esp_err_t web_server_start(uint16_t port) {
 #endif
   config.max_resp_headers = 8;
   config.stack_size = 8192;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  config.max_uri_handlers += 4;
+#endif
 
   esp_err_t err = httpd_start(&s_server, &config);
   if (err != ESP_OK) {
@@ -1366,7 +1448,7 @@ esp_err_t web_server_start(uint16_t port) {
   }
 
   // Register handlers
-#ifdef CONFIG_SONY_UART_LINK
+#if defined(CONFIG_SONY_UART_LINK) && !defined(CONFIG_SONY_AUDIO_PLAYER)
   err = sony_uart_link_register_http(s_server);
   if (err != ESP_OK)
     return err;
@@ -1374,6 +1456,17 @@ esp_err_t web_server_start(uint16_t port) {
   httpd_uri_t root_uri = {
       .uri = "/", .method = HTTP_GET, .handler = root_handler};
   httpd_register_uri_handler(s_server, &root_uri);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  httpd_uri_t controller_audio_page = {
+      .uri = "/now-playing", .method = HTTP_GET, .handler = controller_audio_page_handler};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &controller_audio_page));
+#endif
+  httpd_uri_t presets_page_uri = {
+      .uri = "/presets", .method = HTTP_GET, .handler = radio_page_handler};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &presets_page_uri));
+  httpd_uri_t airplay_page_uri = {
+      .uri = "/airplay", .method = HTTP_GET, .handler = radio_page_handler};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &airplay_page_uri));
 #ifdef CONFIG_SONY_SCREEN_BENCH
   httpd_uri_t screen_page_uri = {.uri = "/screen", .method = HTTP_GET,
                                  .handler = screen_page_handler};
@@ -1418,6 +1511,11 @@ esp_err_t web_server_start(uint16_t port) {
   httpd_uri_t settings_uri = {
       .uri = "/settings", .method = HTTP_GET, .handler = settings_page_handler};
   ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &settings_uri));
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  httpd_uri_t original_settings_uri = {
+      .uri = "/system-settings", .method = HTTP_GET, .handler = original_settings_page_handler};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &original_settings_uri));
+#endif
 
   httpd_uri_t favicon_uri = {
       .uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_handler};

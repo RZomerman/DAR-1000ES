@@ -4,7 +4,8 @@
 #include <string.h>
 
 const unsigned sony_spectrum_edges[SONY_SPECTRUM_BANDS + 1] = {
-    20, 37, 70, 132, 247, 462, 866, 1622, 3040, 5696, 10673, 20000};
+    20, 27, 37, 51, 70, 96, 132, 180, 247, 338, 462, 632,
+    866, 1185, 1622, 2221, 3040, 4161, 5696, 7797, 10673, 14611, 20000};
 
 void sony_spectrum_dsp_reset(sony_spectrum_dsp_t *dsp) {
   for (unsigned i = 0; i < SONY_SPECTRUM_COLUMNS; ++i)
@@ -81,8 +82,8 @@ void sony_spectrum_analyze(sony_spectrum_dsp_t *dsp, const int16_t *stereo,
     float li = (dsp->data[a + 1] - dsp->data[b + 1]) * 0.5f;
     float rr = (dsp->data[a + 1] + dsp->data[b + 1]) * 0.5f;
     float ri = (dsp->data[b] - dsp->data[a]) * 0.5f;
-    power[band] += lr * lr + li * li;
-    power[SONY_SPECTRUM_BANDS + band] += rr * rr + ri * ri;
+    /* Combine channel energy without cancelling opposite-phase stereo. */
+    power[band] += (lr * lr + li * li + rr * rr + ri * ri) * 0.5f;
   }
   /* One-sided power, corrected for the periodic Hann window's 3/8 gain. */
   const float normalization =
@@ -193,15 +194,4 @@ void sony_vu_frame(const uint32_t rms[2], const uint32_t peak[2],
     if (peak[0] > 23198) words[24] |= 0x80;
     if (peak[1] > 23198) words[24] |= 0x40;
   }
-}
-
-void sony_search_frame(int64_t elapsed_us, uint64_t words[26]) {
-  static const unsigned grids[] = {2, 6, 10, 12, 13, 14};
-  for (unsigned slot = 1; slot <= 22; ++slot)
-    words[slot] = 0;
-  uint32_t phase = (uint32_t)((elapsed_us < 0 ? 0 : elapsed_us) % 1500000);
-  unsigned step = phase < 300000 ? 0 : phase < 600000 ? 1 :
-                  phase < 1000000 ? 2 + (phase - 600000) / 100000 : 6;
-  if (step < 6)
-    words[grids[step]] = 0x7ffffffffULL;
 }

@@ -10,8 +10,8 @@ button { padding: .5rem; } #events { white-space: pre-wrap; }
 <body>
 <h1>TCA8418 keypad diagnostics</h1>
 <p><a href="/">Radio</a> | <a href="/screen">Screen</a></p>
-<p>GPIO9 SCL, GPIO10 SDA; INT and RST unconnected; I²C address 0x34. Detection is
-read-only. Scanning is restored on boot only when the isolated 6 × 9 matrix
+<p id="wiring">Reading keypad wiring...</p>
+<p>Detection is read-only. Scanning is restored on boot only when the isolated 6 × 9 matrix
 has been explicitly remembered below. Disabling scanning clears that setting.</p>
 <p id="status">Connecting...</p>
 <h2>Matrix scan</h2>
@@ -56,6 +56,12 @@ async function request(body) {
   return response.json();
 }
 function render(state) {
+  if (Number.isInteger(state.scl_gpio) && Number.isInteger(state.sda_gpio))
+    $('wiring').textContent = 'SCL GPIO' + state.scl_gpio + ', SDA GPIO' + state.sda_gpio +
+      (Number.isInteger(state.reset_gpio) ?
+        '; RESET GPIO' + state.reset_gpio + ' released, INT GPIO' + state.interrupt_gpio +
+          ' unused (chip polled over I²C)' :
+        '; INT and RESET unconnected') + '; I²C address 0x34.';
   $('status').textContent = (state.present ? 'TCA8418 responding' : 'TCA8418 not detected') +
     ' · managed scan ' + (state.scanning ? 'ON (' + state.rows + ' × ' + state.columns + ')' : 'OFF') +
     ' · auto-resume ' + (state.restore_on_boot ? 'ON' : 'off') +

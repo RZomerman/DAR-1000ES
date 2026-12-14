@@ -1,85 +1,233 @@
 # Split-setup architecture
 
+> **Publication scope:** The public firmware implements radio and AirPlay on
+> the audio ESP and the split front-panel controller described below. The
+> separately installed private image also contains experimental Spotify code,
+> which is excluded here pending license compatibility review. The public
+> build is not byte-identical to that image. Observations below describe the
+> tested installation and do not by themselves validate this modified build.
+
 ## Scope and current status
 
 The target is two ESP32-S3 N16R8 development boards: a front-panel controller
 and an audio receiver. The controller must also support portable interface
 development without the Sony, keypad or audio ESP.
 
-**Keep implemented behavior separate from the target architecture.**
-Firmware 0.3.48 replaces the browser-only simulator with a hardware-backed
-virtual front panel. The existing
-controller still runs its original local radio decoder; audio playback has
-not yet been migrated to the second ESP. The UART firmware currently provides
-a diagnostic heartbeat and isolated GPIO mapping, not station commands or
-audio telemetry. No complete inter-ESP exchange has yet been verified.
+Firmware `0.3.49-dev` adds `audio-player-s3` and `split-controller-s3`
+profiles. Both profiles have been installed on their respective ESPs. With
+the Sony disconnected, the boards have exchanged status and presets over
+UART; the controller acknowledged network settings, restarted and connected
+to Wi-Fi. The controller now starts a live Now Playing scan automatically
+at boot and commands U3/U4 enabled. A disconnected-screen capture showed 40
+segment clocks and one grid clock per latch during the scan after a restart;
+an earlier scan had missing segment clocks for an undetermined reason.
+These observations do not verify electrical margins or display operation.
+Radio playback is reported by the player. On 2026-12-13 the user reported
+audible audio with the settings recorded below; the precise listening path
+was not specified. Physical display operation remains unverified.
+S/PDIF DMA underrun observations have occurred; these counters alone do not
+establish audible quality.
 
-The first audio board repeatedly restarted, including with all header wires
-removed. Device-specific ModemManager exclusions did not resolve it. Holding
-BOOT during USB reconnection allowed verified ROM-loader access and flashing,
-but changing UART backends and retaining panic output did not establish the
-reset cause. Do not describe the board, PSRAM or UART wiring as proven faulty.
-Its original full flash is backed up.
+The controller diagnostics pages and firmware are installed. With the Sony
+disconnected, manual output interlocks, preview-only scanning and virtual
+DISPLAY, CHECK and an unassigned preset were exercised; the scan was stopped
+and all output commands returned LOW/disabled afterward.
+The installed split-controller keypad mapping now matches nine observed
+physical button positions; other positions are inferred. DISPLAY MODE and an
+unassigned preset have been exercised, and isolated 6x9 keypad scanning is
+configured to resume at boot. See [keypad observations](14-keypad-mapping.md).
 
-A replacement board was identified as ESP32-S3 revision 0.2 with 16 MiB flash
-and 8 MiB PSRAM. Its complete factory flash was backed up before any writes.
-The replacement's radio firmware installation and standalone playback
-validation remain pending.
+The audio ESP's original complete flash was backed up before installation;
+backups contain device data and must be kept private.
 
 ## Target division of responsibility
 
 | Controller ESP | Audio ESP |
 | --- | --- |
 | Sony display scanning, brightness and display modes | Wi-Fi radio stream connection and MP3/AAC decoding |
-| Physical keypad, presets and navigation | Optional AirPlay receiver |
+| Physical keypad, presets and navigation | AirPlay receiver |
 | Front-panel web interface and virtual keypad | Source arbitration between radio and AirPlay |
 | Select a station and request playback over UART | Actual PCM playback and 48 kHz S/PDIF generation |
 | Render received source/song information | Send station/song/source-device information |
-| Render received VU and equalizer levels | Measure stereo VU and 11 frequency bands per channel |
+| Render received VU and equalizer levels | Measure stereo VU and 22 combined L+R frequency bands |
 
 ```mermaid
 flowchart LR
     buttons[Physical keypad or web controls] --> controller[Controller ESP]
     controller --> display[Sony display buffers and VFD]
-    controller -->|Station and playback commands: target| audio[Audio ESP]
-    audio -->|Station, song, device, VU and spectrum: target| controller
+    controller -->|Station selection| audio[Audio ESP]
+    audio -->|Status, VU and spectrum| controller
     radio[Internet radio] --> audio
     airplay[Optional AirPlay source] --> audio
-    audio --> chip4[Chip 4: AHCT125]
-    chip4 --> optical[Optical S/PDIF output]
-    chip4 --> controls[Sony mute and analogue relay controls]
+    audio --> outputs[S/PDIF, PCM I2S and control buffers]
+    outputs --> sony[Sony audio circuitry]
 ```
 
-The arrows marked **target** are not implemented audio-control messages in
-the current diagnostic protocol. In the finished split setup, the controller
-must not independently decode a second copy of the station stream.
+The split controller forwards station selections rather than decoding a
+second copy of the stream. Its new protocol is distinct from the older
+diagnostic-only `audio-link-s3` profile.
+
+Radio remains the boot default. AirPlay playback can take over, and selecting a
+station explicitly returns to radio. The public build does not provide Spotify
+Connect; MONO MODE has no assigned action.
 
 ## Audio board wiring
 
-These are the user's explicit replacement-board assignments, not inferred
-from analyser channel order.
+### Audible playback observation, 2026-12-13
 
-| Audio GPIO | Chip 4 connection/function |
-| --- | --- |
-| 4 | Input 2: D.MUTE |
-| 6 | Input 1: A.MUTE |
-| 7 | Input 3: analogue relay |
-| 15 | Input 4: optical S/PDIF data |
-| 5 | Shared active-LOW `/OE` for all four AHCT125 gates |
+The user reported that audio was playing after the controller's D.MUTE
+command was changed from LOW to HIGH. The live controller reported U2
+enabled, D.MUTE (GPIO6) HIGH, A.MUTE (GPIO4) LOW and RELAY (GPIO5) LOW.
+These are firmware commands, not measured Sony-side levels. The user had
+previously measured 0.9 V on D.MUTE when LOW; the measurement reference and
+HIGH voltage were not recorded. U3 and U4 were also reported enabled for
+the display scan, but are not established as necessary for audio.
 
-The asserted levels of D.MUTE/A.MUTE and the relay-on level are **unverified**.
-Keep `/OE` HIGH; do not automatically unmute or energize the relay based on
-their names. All four outputs share `/OE`, including S/PDIF, so they must have
-safe established values before that enable can go LOW.
+The audio ESP reported radio playback with 48 kHz, 16-bit stereo Philips I2S
+on GPIO17 (BCK), GPIO8 (LRCK) and GPIO18 (DATA), and S/PDIF on GPIO14.
+Its firmware commands audio buffer enables U6/GPIO16 and U7/GPIO15 HIGH
+after audio output initialization. The user observed red light from the
+optical connector and previously measured 2.3 V at a U7 digital-output
+point; the measurement method and exact pin were not recorded. Neither
+observation alone establishes signal quality or which path produced the
+heard audio. S/PDIF write errors were zero at the snapshot; the underrun
+counter had recorded events, without establishing whether they were audible.
 
-Chip 1 is reserved for LRCK/BCK/DATA. Chip 2 is reserved for ATT/SHIFT/INIT/LATCH.
-Their GPIOs and enables remain unspecified; this chapter does not authorize
-driving them. Optical output does not by itself establish the Sony analogue
-DAC's PCM format, initialization or attenuation interface.
+At controller boot U2 starts disabled and D.MUTE, A.MUTE and RELAY start
+LOW. Once fresh, current UART status reports radio or AirPlay playing outside
+standby, the controller enables U2 with all three controls LOW and commands
+D.MUTE HIGH. A synchronized startup sound can also enable this output.
+It keeps D.MUTE HIGH during playback, including after manual
+changes. On stop, standby, a new selection awaiting status, or a stale/lost
+link (3 seconds), it commands D.MUTE LOW but leaves U2, A.MUTE and RELAY
+unchanged. U2's existing LOW-control interlock is retained; a failed GPIO
+command is logged and retried. The physical mute level is not sensed.
+Do not interpret the playback observation as validation of relay operation,
+startup power sequencing, reset safety or electrical margins.
 
-The controller's separate display allocation remains AHCT v2:
-GDATA2, GCLK1, CLEAR40, SDATA21, SCLK39 and shared STB38 to **both** TD chips.
-See the [operating guide](13-screen-driver-operating-guide.md).
+These production assignments supersede the earlier chip-4 bench mapping.
+The inverted-enable firmware is installed on both ESPs. Older controller
+firmware assumes the opposite polarity; its buffer status labels must not
+be treated as physical enable states.
+
+| Audio GPIO | Function | Current firmware behavior |
+| --- | --- | --- |
+| 4 | ATT | LOW |
+| 5 | SHIFT | LOW |
+| 6 | LATCH | LOW |
+| 7 | INIT | LOW |
+| 15 | U7 digital audio output enable | LOW disabled at startup; HIGH after I2S setup |
+| 16 | U6 control buffer enable | LOW disabled at startup; HIGH after I2S setup |
+| 17 | BCKI | PCM I2S bit clock |
+| 18 | DATA | PCM I2S data |
+| 8 | LRCK | PCM I2S word select |
+| 14 | S/PDIF out | Encoded digital audio |
+| 38 | Onboard RGB LED | Playback indicator on DevKitC-1 v1.1 |
+
+PCM output is configured as Philips I2S, 16-bit stereo at 48 kHz. The user
+confirmed LOW as the safe level for the four control signals and requested
+both audio buffers enabled after output setup. The owner states that U6/U7
+use inverting gates: GPIO LOW disables, HIGH enables. With the Sony isolated,
+the owner measured both GPIOs at 3 V and both /OE pins at approximately 0.5 V
+after audio initialization. Check the receiving chips' input limits; this
+measurement does not establish margins. External bias must hold the actual
+buffer enables disabled through reset and startup. Control-chip initialization
+and attenuation are not implemented.
+
+## Web interface
+
+When the player has a Wi-Fi or Ethernet connection, `/` opens Now Playing.
+Without either connection it redirects to `/settings`; the setup access point
+uses `http://192.168.4.1/`. Separate `/presets` and `/airplay` pages provide
+station controls and AirPlay status. The player can save and play presets
+without a physical controller. Its AirPlay page can disconnect the current
+sender and return to radio while keeping the receiver available. A sender may
+connect again afterward. The split controller cannot yet send this command;
+use the audio player's page.
+
+The player shows AirPlay JPEG or PNG artwork up to 240 KiB when the sender
+provides it. Radio streams may provide an HTTP(S) image URL in ICY
+`StreamUrl`; ordinary station website URLs are not treated as cover art.
+Otherwise the gold ES placeholder is shown. A simulated AirPlay sender has
+exercised artwork and cancellation, and artwork has also been displayed from
+a real sender. The effect of artwork on audio quality remains unverified.
+The split controller does not transfer artwork over UART; use the audio
+player's web page for artwork.
+
+The controller has its own diagnostic overview at `/` and audio telemetry at
+`/now-playing`; with no controller Wi-Fi connection, `/` redirects to
+`/settings`. Its Live button starts an ESP-side preview and disables U3/U4
+before the scan begins. The virtual keypad has real actions for presets 1–16,
+DISPLAY MODE and CHECK; unsupported buttons remain disabled. The preview
+shows submitted matrix words and known indicators, not measured display pixels.
+Virtual input requires the Sony-side wires to be disconnected and its heartbeat
+stops its preview if the browser goes away.
+
+Audio diagnostics show the latest accepted UART status, including AirPlay and
+playback state, and a browser-local status-change log. An optional system log
+connects directly from the browser to the player address supplied by the user.
+Logs may contain sensitive information. Fresh playback status controls U2
+and D.MUTE as described above; A.MUTE and RELAY are not changed.
+
+## Controller production wiring
+
+The split-controller build uses only the production profile; the older AHCT v2
+profile remains available on the separate standalone/bench build.
+
+| Controller GPIO | Function | Firmware behavior |
+| --- | --- | --- |
+| 4 / 5 / 6 | A.MUTE / RELAY / D.MUTE | LOW, user-confirmed safe startup levels |
+| 7 / 15 / 16 | FLGDATA / FLGCLK / FLCLEAR | Display grid signals |
+| 17 / 18 / 8 | FLSCLK / FLSTB / FLSDATA | Segment clock, display strobe and segment data |
+| 9 / 10 | U4 / U3 display buffer enables | GPIO LOW disables through inverter; enabled for boot scan; disabled in preview |
+| 11 | U2 control buffer enable | GPIO LOW disables through inverter; automatic or manual control with safe-LOW interlock |
+| 1 / 2 | TCA8418 RESET / INT | RESET released open-drain; INT input, not interrupt-driven |
+| 42 / 41 | TCA8418 SDA / SCL | Software I²C; user confirmed 3.3 V bus pull-ups |
+
+FLSTB is shared by both display-driver chips. The TCA8418 RESET is active LOW
+and requires an external pull-up to its supply; no reset pulse is generated.
+The user confirmed LOW as the safe startup level for both mute signals and
+relay OFF. U2 starts disabled. Enabling U2 requires all three control signals
+LOW; disabling U2 also commands them LOW. HIGH on a control signal requires U2
+enabled. Manual commands persist if the browser disconnects, per user choice,
+and reset to startup values on reboot. They are unauthenticated over HTTP:
+restrict access to a trusted network. Their output state is not measured.
+
+With the Sony isolated, the owner measured controller GPIO9/10/11 at 0 V
+and U4/U3/U2 /OE at 5 V when disabled, and GPIOs at 3 V and /OE pins at
+0 V when enabled.
+External bias must hold the actual U2/U3/U4 /OE pins HIGH (disabled) during
+ESP reset, startup and power loss, accounting for the inverting gate.
+Firmware cannot guarantee those intervals. The controller automatically
+starts a hardware scan and enables U3/U4 during boot, without a hardware-ready
+check. U3/U4 can also be enabled manually while stopped; hardware scans disable
+them after stop or cleanup. The overview's preview keeps them disabled. These are
+commanded states, not measured voltages, and neither software nor /OE gating
+is a hardware fail-safe for a stalled CPU, floating downstream inputs, or
+an illuminated VFD. Hardware blanking, correct clear/latch behavior, safe
+levels, supply sequencing and isolated original drivers must be verified
+before connecting the Sony. GPIO12–14 are used internally by display DMA
+and must not be connected to Sony signals.
+
+### Shared network setup
+
+Configure Wi-Fi and the device name on the player. When the controller is
+available, the player sends the saved Wi-Fi SSID and password and a controller
+hostname derived from the player name with `-CRL` appended. Long names are
+shortened to keep the suffix within the 31-character DHCP hostname limit.
+The controller saves changed settings, acknowledges them, and restarts to
+apply them; the player retries after either board restarts. The player's
+settings page shows whether the controller has acknowledged the settings.
+If the player has no Wi-Fi credentials, existing controller credentials are
+left unchanged. The controller's separate `DAR-1000ES-Controller` access point
+is for troubleshooting.
+
+The inter-ESP UART protocol has a CRC, but is **not encrypted or authenticated**:
+Wi-Fi credentials travel in plaintext over those wires. The existing setup web
+page also uses HTTP. Use these only on a trusted local connection and protect
+physical access. Both boards require compatible firmware. On the connected
+boards, the controller acknowledged settings, restarted and reconnected; a
+change to a different Wi-Fi network has not been tested.
 
 ## Inter-ESP UART
 
@@ -98,51 +246,44 @@ particular development board's USB-to-UART bridge also drives header RX44;
 a pinout drawing does not prove bridge isolation. Crossed TX/RX and common
 ground are necessary, not evidence of working communication.
 
-### Implemented diagnostic protocol
+### Split audio protocol
 
-The provisional UART1 service uses fixed 14-byte frames:
+The split profiles use bounded variable-length frames:
 
 ```text
-A5 5A | version=1 | type | sequence:u32 LE | value:u32 LE | CRC16:u16 LE
+A5 5B | version=1 | type | sequence:u32 LE | length:u16 LE | payload | CRC16:u16 LE
 ```
 
-CRC16-CCITT uses polynomial `0x1021`, initial value `0xffff`, over the first
-12 bytes. Types are PING, PONG, MAP and ACK. The parser resynchronizes after
-noise and rejects bad CRCs. Controller `/api/audio-link` reports sent frames,
-matched replies, timeouts and bad frames.
+CRC16-CCITT uses polynomial `0x1021`, initial value `0xffff`, over the header
+and payload. Payloads are limited to 1536 bytes. Station selection carries
+the name and URL, is retried until acknowledged, and has a sequence used to
+reject stale status and meter updates. Status carries playback metadata;
+on-demand meter frames carry stereo VU and 22 combined L+R spectrum bands.
+The controller clears stale state on link loss, and meter processing runs
+outside the display scan. Status and preset traffic have been observed over
+the physical link; meter output has not been validated against Sony hardware.
 
-MAP is an **isolated bench operation**, not an audio command: it briefly
-enables chip 4, pulses one of GPIO4/6/7/15 six times, then disables it again.
-Never use it with Sony-side audio wires connected. The controller's current
-FIFO-polling transport is deliberately limited to sparse diagnostics;
-continuous audio telemetry requires a properly buffered transport.
+### Preset synchronization
 
-### Required next protocol layer
+The controller owns the 16 preset slots. After startup, the player retrieves
+one slot at a time and continues polling for controller-side changes. An edit
+made on the player is stored locally as pending, including deletions, and
+retried until the controller confirms it has saved that exact value. Pending
+edits survive a player restart and take precedence over controller values for
+those slots; other slots follow the controller. A newer edit is not cleared by
+an older acknowledgement. The presets page shows pending edits and whether the
+controller has replied recently. Storage failures are reported rather than
+silently discarding edits; available NVS space is shared with other settings.
 
-Station selection must carry the actual configured station URL/name rather
-than assume both boards have matching preset lists. A selection generation
-must accompany status updates so a late reply cannot overwrite a newer
-preset or source selection. Define bounded payload lengths, framing/checksums,
-acknowledgments and recovery before sending continuous telemetry.
+Both boards need firmware supporting these preset messages. Host tests exercise
+offline queuing, retries and stale responses. On the physical link, all 16
+slots matched and a temporary player-side save and deletion were acknowledged
+on the controller. Physical offline/reconnect reconciliation remains untested.
 
-The required audio-to-controller information is:
-
-- Radio state: connecting, playing or failed; connected station ID/name and
-  available stream/song metadata.
-- AirPlay state: enabled/ready, connected and playing; title, artist and album.
-- Source-device identity **when actually available**. Do not invent a phone
-  name or equate a peer IP with a device name.
-- Actual stereo VU RMS/peak/held levels, and 11 measured spectrum bands per
-  channel. These are level data, not PCM samples.
-
-Initially enabling AirPlay should announce `<<AirPlay>>`. Once a song is
-playing, Now Playing shows song information. Station/Source mode shows the
-radio station or available AirPlay device identity, falling back to AirPlay
-when no device name was supplied.
-
-Loss of the audio link must not leave stale meters presented as current
-audio. Clear meters and expose disconnected/searching status. Keep transport,
-metadata handling and FFT work out of the real-time display scan.
+The separate legacy `audio-link-s3` diagnostic profile retains its original
+PING/PONG/MAP protocol and old bench wiring. Its MAP command pulses GPIOs and
+must never be used with Sony-side wires connected. It is not the production
+audio-player profile.
 
 ## Preset announcement
 
@@ -209,8 +350,9 @@ virtual input path skips physical I2C keypad polling while armed.
 **DISPLAY/CHECK start real display GPIO scanning on the disconnected pins.**
 The page shows the actual GPIO map reported by firmware: GDATA 2, GCLK 1,
 CLEAR 40, STB 38, SDATA 21 and SCLK 39 for the current AHCT v2 profile.
-Preset clicks can tune the real controller-local radio. No browser-local
-dummy preset assignments or synthetic source state remain.
+Preset clicks select real stations. On the split controller they are sent
+to the audio player; the original standalone controller uses local playback.
+No browser-local dummy preset assignments or synthetic source state remain.
 
 Virtual requests carry the current arm-session number. Physical keypad
 configuration is rejected while virtual inputs are armed. Cancelling a
@@ -221,20 +363,16 @@ than six seconds resets pending keys and stops the real display driver.
 ## Safety and deployment
 
 Before flash/reset/rewiring: stop physical display output, hold buffer enables
-disabled, switch Sony OFF and disconnect the Sony-side signal wires. OFF
-alone does not prevent backfeeding through enabled buffers. Initialize audio
-`/OE` HIGH, and provide hardware reset/power-up protection: software GPIO5
-initialization is not a boot-time power-good interlock.
+at their verified disabled levels, switch Sony OFF and disconnect the
+Sony-side signal wires. OFF alone does not prevent backfeeding through
+enabled buffers. Verify U6/U7 enable polarity and provide external safe
+reset/power-up bias before connecting the Sony; firmware GPIO configuration
+is not a boot-time power-good interlock.
 
 An ESP can run from an appropriate regulated 5 V header supply, but the Sony
 rail's spare current and the development board's power path still need
 verification. Do not parallel ordinary USB VBUS and external Sony 5 V without
 verified isolation/ORing. Never put 5 V on an ESP GPIO.
 
-The 0.3.48 controller image is 3,143,040 bytes, leaving 2,688 bytes in its
-3 MiB application slot. The installed 0.3.47 application slot and web
-filesystem were backed up before installation; application/filesystem writes
-preserved NVS and OTA metadata. A subsequent front-panel web fix was uploaded
-through the existing filesystem API without another flash/reset.
-The replacement audio factory backup is separate from the earlier audio
-board's backup; do not restore one board's full flash blindly onto the other.
+Backups are device-specific; do not restore one board's full flash blindly
+onto another.

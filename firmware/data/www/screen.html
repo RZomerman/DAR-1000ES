@@ -189,16 +189,16 @@ disconnected and buffers disabled; GPIOs may run on unconnected pins.</label><br
 <label>Pin profile <select id="pin-profile" disabled>
  <option value="original">V1 original / TXS0108E</option>
  <option value="ahct-v2">V2 / SN74AHCT</option>
+ <option value="production" disabled hidden>Split controller production</option>
 </select></label>
 <button id="pin-profile-apply" disabled>Apply pin profile (stopped, isolated only)</button>
 <p id="pin-profile-active" class="inspect" aria-live="polite">Reading active GPIO profile...</p>
 <p>Changing this selector alone does not change outputs. Stop output, physically
 disconnect all six Sony signal wires, then tick the disconnected-bench confirmation
 below before applying. Old pins become inputs; the selected pins take the usual
-idle levels. No scan starts. Firmware 0.3.31 and later boot with AHCT v2;
-an explicitly selected V1 profile is not saved across reboot.
-Keep unused interfaces disconnected or hardware-disabled. SN74AHCT125 /OE is
-active LOW; the original TXS0108E OE is active HIGH. Firmware controls neither.</p>
+idle levels. No scan starts. Standalone firmware boots with AHCT v2; a selected
+V1 profile is not saved across reboot. The split controller uses only its fixed
+production profile. Keep unused interfaces disconnected or hardware-disabled.</p>
 <h2>Runtime timing laboratory</h2>
 <p><strong>0.3.26: radio and 22-character NOW PLAYING added.</strong>
 The AHCT v2 scan rendered clean text across all 22 matrices after STB was
@@ -370,8 +370,10 @@ or merely by loading this page.</p>
 <p>V1: FLGDATA GPIO4 / FLGCLK GPIO5 / FLCLEAR GPIO6 / FLSTB GPIO15 /
 FLSDATA GPIO16 / FLSCLK GPIO7.
 V2: FLGDATA GPIO2 / FLGCLK GPIO1 / FLCLEAR GPIO40 / FLSTB GPIO38 /
-FLSDATA GPIO21 / FLSCLK GPIO39. Level-shifter OE is external,
-not controlled or measured by firmware. Firmware initializes the selected outputs to
+FLSDATA GPIO21 / FLSCLK GPIO39. Split production: FLGDATA GPIO7, FLGCLK GPIO15,
+FLCLEAR GPIO16, FLSTB GPIO18, FLSDATA GPIO8, FLSCLK GPIO17. On the split controller,
+U3/U4 /OE are commanded disabled at startup and when idle; U2 remains disabled.
+Standalone translator OE is external. Firmware initializes the selected outputs to
 DATA LOW, CLEAR LOW, STB LOW, clocks HIGH and holds those levels when idle.</p>
 <p>All previous audio and control assignments are disabled. No scan runs on boot.
 An enabled translator can expose floating inputs during reset or while its GPIO
@@ -384,8 +386,8 @@ live VFD use as a reliable display driver. The live replay below is an
 explicitly risk-accepted experiment, not verified display control.</p>
 <label><input type="checkbox" id="confirmed"> Sony disconnected; analyser on logic signals only</label>
 <h2>Individual voltage tests</h2>
-<p>HIGH/LOW stays driven until changed or a sample scan runs. OE cannot be
-disabled by firmware. Measure ESP outputs near 3.3 V and enabled translator outputs near their 5 V supply,
+<p>HIGH/LOW stays driven until changed or a sample scan runs. Split controller
+display buffers remain disabled during static tests. Measure ESP outputs near 3.3 V and enabled translator outputs near their 5 V supply,
 relative to common GND. These are commanded levels, not voltage measurements.</p>
 <div id="pin-controls"></div>
 <button data-sample="stop">Stop / hold safe idle levels</button>
@@ -448,7 +450,7 @@ function renderPinControls(state) {
   }
   const selector = document.getElementById("pin-profile");
   const supported = typeof state.pin_profile === "string";
-  selector.disabled = state.running || !supported;
+  selector.disabled = state.running || !supported || state.pin_profile === "production";
   document.getElementById("pin-profile-apply").disabled = selector.disabled;
   if (supported && activePinProfile !== state.pin_profile) {
     selector.value = state.pin_profile;
@@ -473,11 +475,11 @@ async function request(options) {
   renderPinControls(state);
   status.textContent = (state.running ? "Scanning" : "Idle / outputs held safe") +
     "\nPin profile: " + (state.pin_profile_name || "Original") +
-    "\nTranslator OE: external; not controlled or measured" +
+    "\nTranslator OE: " + translatorStatus(state) +
     "\nFrames: " + state.completed_frames + "\nGPIO error: " + state.last_error;
   if (!state.running) status.textContent = "Scan stopped; outputs held at idle levels" +
     "\nPin profile: " + (state.pin_profile_name || "Original") +
-    "\nTranslator OE: external; not controlled or measured" +
+    "\nTranslator OE: " + translatorStatus(state) +
     "\nFrames: " + state.completed_frames + "\nGPIO error: " + state.last_error;
   if (state.timing_running) status.textContent +=
     "\nGenerated " + (state.timing.hold ? "held-grid PWM" :
@@ -503,6 +505,14 @@ async function request(options) {
       pin.level < 0 ? "Unknown" : pin.level ? "HIGH" : "LOW";
   }
   document.querySelectorAll("[data-gpio]").forEach(button => button.disabled = state.running);
+}
+function translatorStatus(state) {
+  if (state.pin_profile !== "production") return "external; not controlled or measured";
+  const display = state.display_buffers_enabled === null ? "different/unknown" :
+    state.display_buffers_enabled ? "enabled" : "disabled";
+  const controls = state.control_buffer_enabled === null ? "unknown" :
+    state.control_buffer_enabled ? "enabled" : "disabled";
+  return "U3/U4 commanded " + display + "; U2 commanded " + controls + " (not measured)";
 }
 document.getElementById("pin-profile-apply").addEventListener("click", async () => {
   try {

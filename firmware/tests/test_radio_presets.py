@@ -6,7 +6,153 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ControllerRouteTests(unittest.TestCase):
+    def test_controller_requires_wifi_but_player_route_is_unchanged(self):
+        source = (ROOT / "main/network/web_server.c").read_text()
+        handler = source[source.index("static esp_err_t root_handler("):
+                         source.index("static esp_err_t radio_page_handler(")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+typedef int esp_err_t;
+typedef int httpd_req_t;
+static bool wifi, ethernet;
+static const char *path, *location;
+#define wifi_is_connected() (wifi)
+#define ethernet_is_connected() (ethernet)
+static int httpd_resp_set_status(httpd_req_t *r, const char *s) {
+    (void)r; assert(!strcmp(s, "302 Found")); return 0;
+}
+static int httpd_resp_set_hdr(httpd_req_t *r, const char *k, const char *v) {
+    (void)r; if (!strcmp(k,"Location")) location = v; return 0;
+}
+static int httpd_resp_send(httpd_req_t *r, const void *b, int n) {
+    (void)r; (void)b; (void)n; return 0;
+}
+static int serve_spiffs_file(httpd_req_t *r, const char *p, const char *t) {
+    (void)r; (void)t; path = p; return 0;
+}
+""" + handler + r"""
+int main(void) {
+    httpd_req_t req = 0;
+    root_handler(&req);
+    assert(location && !strcmp(location,"/settings") && !path);
+    location = 0; wifi = true;
+    root_handler(&req);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    assert(!strcmp(path,"/spiffs/www/controller.html"));
+#else
+    assert(!strcmp(path,"/spiffs/www/radio.html"));
+#endif
+    wifi = false; ethernet = true; path = location = 0;
+    root_handler(&req);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    assert(location && !strcmp(location,"/settings") && !path);
+#else
+    assert(!strcmp(path,"/spiffs/www/radio.html") && !location);
+#endif
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "route.c"
+            path.write_text(harness)
+            for controller in (False, True):
+                binary = Path(temp) / ("controller" if controller else "player")
+                command = ["cc", "-Wall", "-Wextra", "-Werror"]
+                if controller:
+                    command.append("-DCONFIG_SONY_SPLIT_CONTROLLER")
+                subprocess.run(command + [str(path), "-o", str(binary)], check=True)
+                subprocess.run([str(binary)], check=True)
+
+
 class RadioPresetTests(unittest.TestCase):
+    def test_player_offline_queue_and_acknowledgements(self):
+        source = (ROOT / "main/audio/radio.c").read_text()
+        functions = source[source.index("static bool valid_url("):
+                           source.index("static void selection_changed(")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define CONFIG_SONY_AUDIO_PLAYER
+#define URL_SIZE 512
+typedef int esp_err_t;
+typedef int nvs_handle_t;
+typedef int SemaphoreHandle_t;
+typedef struct { char name[64], url[512]; } radio_preset_t;
+enum { ESP_OK = 0, ESP_ERR_INVALID_ARG, ESP_ERR_NVS_NOT_FOUND,
+       ESP_ERR_INVALID_RESPONSE, ESP_ERR_INVALID_STATE, ESP_ERR_FAILURE,
+       NVS_READONLY = 0, NVS_READWRITE = 1, portMAX_DELAY = 0 };
+static unsigned char blobs[2][16][577];
+static size_t lengths[2][16];
+static int fail_erase;
+static int nvs_open(const char *space, int mode, int *h) {
+    (void)mode; *h = !strcmp(space, "preset_pending"); return ESP_OK;
+}
+static void nvs_close(int h) { (void)h; }
+static unsigned index_for(const char *key) {
+    unsigned n; assert(sscanf(key, "p%u", &n) == 1 && n >= 1 && n <= 16); return n - 1;
+}
+static int nvs_get_blob(int h, const char *key, void *out, size_t *size) {
+    unsigned i = index_for(key);
+    if (!lengths[h][i]) return ESP_ERR_NVS_NOT_FOUND;
+    if (*size < lengths[h][i]) return ESP_ERR_INVALID_RESPONSE;
+    *size = lengths[h][i]; memcpy(out, blobs[h][i], *size); return ESP_OK;
+}
+static int nvs_set_blob(int h, const char *key, const void *data, size_t size) {
+    unsigned i = index_for(key); assert(size <= sizeof(blobs[h][i]));
+    memcpy(blobs[h][i], data, size); lengths[h][i] = size; return ESP_OK;
+}
+static int nvs_erase_key(int h, const char *key) {
+    if (fail_erase && h == 1) return ESP_ERR_FAILURE;
+    lengths[h][index_for(key)] = 0; return ESP_OK;
+}
+static int nvs_commit(int h) { (void)h; return ESP_OK; }
+static void xSemaphoreTake(int l, int t) { (void)l; (void)t; }
+static void xSemaphoreGive(int l) { (void)l; }
+""" + functions + r"""
+int main(void) {
+    preset_lock = 1;
+    radio_preset_t old = {"Controller", "https://example.com/old"};
+    radio_preset_t first = {"First", "https://example.com/first"};
+    radio_preset_t latest = {"Latest", "https://example.com/latest"};
+    radio_preset_t empty = {0}, out;
+    bool pending;
+    assert(radio_preset_write(1, &old, false) == ESP_OK);
+    assert(radio_preset_write(1, &first, true) == ESP_OK);
+    preset_lock = 0; preset_lock = 1;
+    assert(radio_preset_read(1, &out, &pending) == ESP_OK && pending && !strcmp(out.name, "First"));
+    assert(radio_preset_write(1, &old, false) == ESP_ERR_INVALID_STATE);
+    assert(radio_preset_write(1, &latest, true) == ESP_OK);
+    assert(radio_preset_ack(1, &first) == ESP_ERR_INVALID_STATE);
+    assert(read_preset(1, &out) == ESP_OK && !strcmp(out.name, "Latest"));
+    fail_erase = 1;
+    assert(radio_preset_ack(1, &latest) == ESP_ERR_FAILURE);
+    assert(radio_preset_read(1, &out, &pending) == ESP_OK && pending);
+    fail_erase = 0;
+    assert(radio_preset_ack(1, &latest) == ESP_OK);
+    assert(radio_preset_read(1, &out, &pending) == ESP_OK && !pending && !strcmp(out.name, "Latest"));
+    assert(radio_preset_write(1, &empty, true) == ESP_OK);
+    assert(radio_preset_read(1, &out, &pending) == ESP_OK && pending && !*out.name);
+    assert(radio_preset_ack(1, &empty) == ESP_OK);
+    assert(radio_preset_read(1, &out, &pending) == ESP_OK && !pending && !*out.name);
+    assert(radio_preset_write(1, &old, false) == ESP_OK);
+    assert(read_preset(1, &out) == ESP_OK && !strcmp(out.name, "Controller"));
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "player.c"
+            path.write_text(harness)
+            binary = Path(temp) / "player"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_preset_storage_and_selection(self):
         source = (ROOT / "main/audio/radio.c").read_text()
         functions = source[source.index("static bool valid_url("):
@@ -21,15 +167,16 @@ class RadioPresetTests(unittest.TestCase):
 #define CONFIG_SONY_SCREEN_BENCH
 typedef int esp_err_t;
 typedef int nvs_handle_t;
+typedef int SemaphoreHandle_t;
 enum { ESP_OK = 0, ESP_ERR_INVALID_ARG = 1, ESP_ERR_NVS_NOT_FOUND = 2,
        ESP_ERR_INVALID_RESPONSE = 3, ESP_ERR_NOT_FOUND = 4,
-       NVS_READONLY = 0, portMAX_DELAY = 0 };
+       NVS_READONLY = 0, NVS_READWRITE = 1, portMAX_DELAY = 0 };
 static unsigned generation, decoding, metadata_interval, radio_rate;
 static int radio_channels, selected;
 static int lock;
 static char preset_name[64], preset_url[URL_SIZE], custom_url[URL_SIZE] = "custom";
 static char error_text[20], radio_title[20], stream_name[20], stream_content_type[20];
-static char stream_bitrate[20], stream_genre[20], stream_url[URL_SIZE];
+static char stream_bitrate[20], stream_genre[20], stream_url[URL_SIZE], stream_artwork_url[URL_SIZE];
 static char blobs[16][577];
 static size_t lengths[16];
 static unsigned announced_number, announced_generation;
@@ -50,6 +197,15 @@ static int nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *size
     if (*size < lengths[n - 1]) return ESP_ERR_INVALID_RESPONSE;
     *size = lengths[n - 1]; memcpy(out, blobs[n - 1], *size); return ESP_OK;
 }
+static int nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t size) {
+    (void)h; unsigned n; assert(sscanf(key, "p%u", &n) == 1 && n >= 1 && n <= 16);
+    memcpy(blobs[n - 1], data, size); lengths[n - 1] = size; return ESP_OK;
+}
+static int nvs_erase_key(nvs_handle_t h, const char *key) {
+    (void)h; unsigned n; assert(sscanf(key, "p%u", &n) == 1 && n >= 1 && n <= 16);
+    lengths[n - 1] = 0; return ESP_OK;
+}
+static int nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
 static void xSemaphoreTake(int l, int t) { (void)l; (void)t; }
 static void xSemaphoreGive(int l) { (void)l; }
 #define atomic_store(p, v) (*(p) = (v))
@@ -58,6 +214,7 @@ static void xSemaphoreGive(int l) { (void)l; }
 """ + functions + r"""
 int main(void) {
     radio_preset_t p;
+    preset_lock = 1;
     assert(read_preset(0, &p) == ESP_ERR_INVALID_ARG);
     assert(read_preset(17, &p) == ESP_ERR_INVALID_ARG);
     assert(read_preset(1, &p) == ESP_OK && !p.name[0] && !p.url[0]);
@@ -79,6 +236,9 @@ int main(void) {
     assert(radio_select_preset(16) == ESP_ERR_INVALID_RESPONSE && generation == 2);
     assert(valid_url("https://example.com/audio") && !valid_url("https://example.com/#fragment"));
     assert(!valid_url("http://user@example.com") && !valid_url("https://example.com/a b"));
+    radio_preset_t saved = {"Stored", "https://example.com/stored"};
+    assert(save_preset(2, &saved, true) == ESP_OK);
+    assert(read_preset(2, &p) == ESP_OK && !strcmp(p.name, "Stored"));
     return 0;
 }
 """
@@ -86,6 +246,51 @@ int main(void) {
             path = Path(temp) / "presets.c"
             path.write_text(harness)
             binary = Path(temp) / "presets"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+
+    def test_only_fresh_playing_radio_can_be_saved(self):
+        source = (ROOT / "main/audio/radio.c").read_text()
+        function = source[source.index("bool radio_controller_current("):
+                          source.index("bool radio_remote_status(")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { char name[64], url[512]; } radio_preset_t;
+static int lock = 1, decoding = 1, airplay;
+static int64_t remote_current_seen = 1000000, now = 2000000;
+static char stream_name[64] = "Station", remote_current_url[512] = "https://example.test/stream";
+#define portMAX_DELAY 0
+#define atomic_load(p) (*(p))
+static void xSemaphoreTake(int l, int t) { (void)l; (void)t; }
+static void xSemaphoreGive(int l) { (void)l; }
+static int64_t esp_timer_get_time(void) { return now; }
+static bool valid_url(const char *url) { return !strncmp(url, "https://", 8); }
+#define strlcpy test_strlcpy
+static size_t test_strlcpy(char *dst, const char *src, size_t size) {
+   size_t n = strlen(src); if (size) snprintf(dst, size, "%s", src); return n;
+}
+""" + function + r"""
+int main(void) {
+   radio_preset_t p;
+   assert(radio_controller_current(&p));
+   assert(!strcmp(p.name, "Station") && !strcmp(p.url, remote_current_url));
+   now = 4000001; assert(!radio_controller_current(&p));
+   now = 2000000; airplay = 1; assert(!radio_controller_current(&p));
+   airplay = 0; decoding = 0; assert(!radio_controller_current(&p));
+   decoding = 1; remote_current_url[0] = 0; assert(!radio_controller_current(&p));
+   return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "current.c"
+            path.write_text(harness)
+            binary = Path(temp) / "current"
             subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
                             str(path), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)

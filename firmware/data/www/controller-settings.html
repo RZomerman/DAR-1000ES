@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/favicon.ico?v=es1" type="image/x-icon">
+<title>Controller Settings</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf8f2;color:#1b1814;font:16px/1.5 "Helvetica Neue",Arial,sans-serif}
+.mast{display:flex;align-items:center;gap:24px;padding:16px 4%;background:#221f1c;color:#f5f0e2;border-bottom:1px solid #aa9564}
+.brand{font:700 29px Georgia,serif;letter-spacing:.16em}.identity{padding-left:20px;border-left:1px solid #867652;color:#d5c59d;font-size:11px;letter-spacing:.2em;text-transform:uppercase}
+.identity em{display:block;font:italic 14px Georgia,serif;letter-spacing:0;text-transform:none;color:#c8bda7}
+nav{margin-left:auto;display:flex;flex-wrap:wrap;gap:20px}nav a{color:#e4dac3;text-decoration:none;text-transform:uppercase;font-size:11px;letter-spacing:.18em}
+main{max-width:1100px;margin:auto;padding:52px 4% 80px}h1{font-size:42px;font-weight:400;border-bottom:1px solid;padding-bottom:18px;margin:0 0 30px}
+h1 em{display:block;color:#a58a4e;font:italic 20px Georgia,serif}h2{font-weight:400;letter-spacing:.04em}
+.card{background:#fff;border:1px solid #e5dfd1;padding:24px;margin-top:24px}.muted{color:#716b60}a{color:#806b3c}.badge{color:#806b3c;text-transform:uppercase;letter-spacing:.12em;font-size:12px}
+label{display:block;margin:12px 0 4px}button,input,select{font:inherit;border:1px solid #a79c87;padding:10px}input,select{width:100%;background:#fff}button{background:#211d19;color:#fff;cursor:pointer;margin-top:12px}button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #a58a4e;outline-offset:2px}dl{display:grid;grid-template-columns:150px 1fr;gap:8px}dt{color:#716b60}dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:760px){.mast{flex-wrap:wrap;gap:12px}nav{width:100%;margin:0}.identity{margin-left:auto}main{padding:36px 5% 60px}h1{font-size:34px}}
+</style>
+</head>
+<body>
+<header class="mast"><span class="brand">SONY</span><span class="identity">Extremely High Standard<em>DAR-1000ES Controller</em></span>
+<nav aria-label="Main navigation"><a href="/">Overview</a><a href="/now-playing">Now playing diagnostics</a><a href="/settings">Settings</a></nav></header>
+<main>
+<h1><em>Connection &amp; maintenance</em>Controller settings</h1>
+<p id="connection" class="badge">Checking connection...</p>
+<p class="muted">Configure the system on the audio player's settings page. These controller settings are for troubleshooting; the player can overwrite Wi-Fi and hostname when synchronization resumes. Credentials are sent over an unencrypted wired UART and this page uses HTTP.</p>
+<section class="card">
+ <h2>Wi-Fi network</h2>
+ <button id="scan" type="button">Scan networks</button>
+ <label for="networks">Available networks</label><select id="networks"><option value="">Enter an SSID below or scan</option></select>
+ <label for="ssid">Network name (SSID)</label><input id="ssid" autocomplete="off">
+ <label for="password">Password</label><input id="password" type="password" autocomplete="new-password">
+ <button id="save-wifi" type="button">Save Wi-Fi and restart</button>
+ <p id="wifi-result" role="status"></p>
+</section>
+<section class="card">
+ <h2>Controller name</h2>
+ <label for="name">Name</label><input id="name" maxlength="64">
+ <button id="save-name" type="button">Save name</button>
+ <p id="name-result" role="status"></p>
+</section>
+<section class="card">
+ <h2>System</h2>
+ <dl><dt>Address</dt><dd id="ip">—</dd><dt>Device MAC</dt><dd id="mac">—</dd>
+ <dt>Firmware</dt><dd id="firmware">—</dd><dt>Last reset</dt><dd id="reset">—</dd></dl>
+ <p><a href="/system-settings">Advanced system settings and firmware update</a> &middot; <a href="/logs">Controller log</a></p>
+</section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  async function json(path, body) {
+    const response = await fetch(path, {cache:"no-store",signal:AbortSignal.timeout(15000),
+      ...(body ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)} : {})});
+    const data = await response.json();
+    if (!response.ok || !data.success) throw new Error(data.error || "Request failed");
+    return data;
+  }
+  async function info() {
+    try {
+      const {info:i} = await json("/api/system/info");
+      $("connection").textContent = i.wifi_connected ? `Wi-Fi connected · ${i.ip}` : "No Wi-Fi connection — configure the controller below";
+      for (const [id,key] of [["ip","ip"],["mac","mac"],["firmware","firmware_version"],["reset","reset_reason"]])
+        $(id).textContent = i[key] || "—";
+      if (!$("name").value) $("name").placeholder = i.device_name || "";
+    } catch (_) { $("connection").textContent = "Controller connection unavailable"; }
+  }
+  $("scan").addEventListener("click", async () => {
+    $("scan").disabled = true; $("wifi-result").textContent = "Scanning...";
+    try {
+      const data = await json("/api/wifi/scan");
+      const select = $("networks"); select.textContent = "";
+      const initial = document.createElement("option"); initial.value = ""; initial.textContent = "Choose a network or enter an SSID";
+      select.appendChild(initial);
+      (data.networks || []).forEach(network => {
+        const option = document.createElement("option"); option.value = network.ssid;
+        option.textContent = `${network.ssid} (${network.rssi} dBm)`; select.appendChild(option);
+      });
+      $("wifi-result").textContent = (data.networks || []).length ? "Choose a network." : "No networks found.";
+    } catch (e) { $("wifi-result").textContent = e.message; }
+    finally { $("scan").disabled = false; }
+  });
+  $("networks").addEventListener("change", () => { if ($("networks").value) $("ssid").value = $("networks").value; });
+  $("save-wifi").addEventListener("click", async () => {
+    const ssid = $("ssid").value.trim();
+    if (!ssid) { $("wifi-result").textContent = "Enter an SSID."; return; }
+    $("save-wifi").disabled = true;
+    try {
+      await json("/api/wifi/config", {ssid,password:$("password").value});
+      $("password").value = ""; $("wifi-result").textContent = "Saved. The controller will restart.";
+    } catch (e) { $("wifi-result").textContent = e.message; }
+    finally { $("save-wifi").disabled = false; }
+  });
+  $("save-name").addEventListener("click", async () => {
+    const name = $("name").value.trim();
+    if (!name) { $("name-result").textContent = "Enter a name."; return; }
+    try { await json("/api/device/name", {name}); $("name-result").textContent = "Saved; restart to apply."; }
+    catch (e) { $("name-result").textContent = e.message; }
+  });
+  info();
+})();
+</script>
+</body></html>

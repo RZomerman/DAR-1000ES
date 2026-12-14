@@ -61,10 +61,10 @@ const char *sony_timing_validate(const sony_timing_t *t) {
       return "Edge times must be 250..20000 ns, in 125 ns steps";
   if (t->blank_before_ns < 2000 || t->blank_after_ns < 2000)
     return "Blank guards must be at least 2000 ns (output propagation margin)";
-  if (t->on_ns < 250 || t->on_ns > 280000 || t->off_ns < 2000 ||
+  if (t->on_ns > 280000 || t->off_ns < 2000 ||
       t->off_ns > 5000000 || t->on_ns % SONY_TIMING_TICK_NS ||
       t->off_ns % SONY_TIMING_TICK_NS)
-    return "ON must be 250..280000 ns; OFF 2000..5000000 ns; 125 ns steps";
+    return "ON must be 0..280000 ns; OFF 2000..5000000 ns; 125 ns steps";
   if (!t->pulses || t->pulses > 16 || t->hold > 1 || t->slot > 25)
     return "Pulses must be 1..16, hold 0/1 and slot 0..25";
   if (t->pair > 1 || (t->pair && (t->hold || !t->slot)))

@@ -18,11 +18,23 @@
 #include "settings.h"
 #include "web_server.h"
 #include "log_stream.h"
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#include "sony_startup_sound.h"
+#endif
 #include "wifi.h"
 #include "spiffs_storage.h"
 #include "radio.h"
 #ifdef CONFIG_SONY_UART_LINK
 #include "sony_uart_link.h"
+#endif
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#include "sony_audio_meter.h"
+#endif
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+#include "mdns.h"
+#include "sony_controller_io.h"
+#include "sony_controller_menu.h"
+#include "sony_controller_check.h"
 #endif
 
 #ifdef CONFIG_SONY_SCREEN_BENCH
@@ -61,6 +73,17 @@ static const char *TAG = "main";
 
 static bool s_airplay_started = false;
 static bool s_airplay_infrastructure_ready = false;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+static bool s_audio_output_initialized;
+
+static void start_audio_output(void) {
+  if (!s_audio_output_initialized) {
+    ESP_ERROR_CHECK(audio_output_init());
+    s_audio_output_initialized = true;
+  }
+  audio_output_start();
+}
+#endif
 
 static void start_airplay_services(void) {
 #ifdef CONFIG_SONY_SCREEN_BENCH
@@ -83,12 +106,18 @@ static void start_airplay_services(void) {
 
     ESP_ERROR_CHECK(hap_init());
     ESP_ERROR_CHECK(audio_receiver_init());
+#ifndef CONFIG_SONY_AUDIO_PLAYER
     ESP_ERROR_CHECK(audio_output_init());
+#endif
     mdns_airplay_init();
     s_airplay_infrastructure_ready = true;
   }
 
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  start_audio_output();
+#else
   audio_output_start();
+#endif
 
   ESP_ERROR_CHECK(rtsp_server_start());
 
@@ -114,8 +143,7 @@ static void stop_airplay_services(void) {
 #endif
 
 static void network_monitor_task(void *pvParameters) {
-  (void)pvParameters;
-  bool had_network = ethernet_is_connected() || wifi_is_connected();
+  bool had_network = (uintptr_t)pvParameters != 0;
   bool dns_running = !had_network;
   bool wifi_started = wifi_is_connected() || !ethernet_is_connected();
   bool had_eth = ethernet_is_connected();
@@ -143,7 +171,11 @@ static void network_monitor_task(void *pvParameters) {
     // Ethernet dropped — bring up WiFi (AP + STA)
     if (!eth_up && had_eth) {
       ESP_LOGI(TAG, "Ethernet down — starting WiFi as fallback");
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+      wifi_init_apsta("DAR-1000ES-Controller", NULL);
+#else
       wifi_init_apsta(NULL, NULL);
+#endif
       wifi_started = true;
     }
 
@@ -225,6 +257,9 @@ static void on_airplay_client_event(rtsp_event_t event,
 #endif
 
 void app_main(void) {
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  ESP_ERROR_CHECK(sony_controller_io_init());
+#endif
   ESP_LOGW(TAG, "Boot: reset reason %d", (int)esp_reset_reason());
 
 #ifdef CONFIG_SONY_UART_LINK
@@ -263,6 +298,14 @@ void app_main(void) {
     }
   }
   ESP_ERROR_CHECK(radio_init());
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  ESP_ERROR_CHECK(sony_controller_menu_init());
+  ESP_ERROR_CHECK(sony_controller_check_init());
+#endif
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  ESP_ERROR_CHECK(sony_audio_meter_init());
+  sony_uart_audio_ready();
+#endif
 #ifdef CONFIG_SONY_SCREEN_BENCH
   ESP_ERROR_CHECK(sony_keypad_init());
 #endif
@@ -312,10 +355,16 @@ void app_main(void) {
   }
 #endif
   spiffs_storage_init();
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  sony_startup_sound_init();
+#endif
   log_stream_init();
   ESP_ERROR_CHECK(playback_control_init());
   led_init();
-#ifdef CONFIG_SONY_SCREEN_BENCH
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  start_audio_output();
+#endif
+#if defined(CONFIG_SONY_SCREEN_BENCH) && !defined(CONFIG_SONY_SPLIT_CONTROLLER)
   ESP_ERROR_CHECK(audio_output_init());
   audio_output_start();
 #endif
@@ -339,6 +388,12 @@ void app_main(void) {
   // Initialize LVGL-dependent board resources (e.g., touch input) after
   // display/LVGL port is ready.
   iot_board_init_lvgl_resources();
+
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  err = sony_screen_startup();
+  if (err != ESP_OK)
+    ESP_LOGE(TAG, "Display startup failed: %s", esp_err_to_name(err));
+#endif
 
   // Try ethernet first
   bool eth_available = false;
@@ -371,9 +426,11 @@ void app_main(void) {
 
     // Wait for initial WiFi connection if credentials exist
     if (settings_has_wifi_credentials()) {
+#ifndef CONFIG_SONY_AUDIO_PLAYER
       if (!wifi_wait_connected(30000)) {
         ESP_LOGI(TAG, "Connect to 'ESP32-AirPlay-Setup' -> http://192.168.4.1");
       }
+#endif
     } else {
       ESP_LOGI(TAG, "Connect to 'ESP32-AirPlay-Setup' -> http://192.168.4.1");
     }
@@ -381,15 +438,26 @@ void app_main(void) {
     ESP_LOGI(TAG, "Ethernet connected — skipping WiFi");
   }
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  char controller_name[65], controller_hostname[32];
+  settings_get_device_name(controller_name, sizeof(controller_name));
+  settings_device_name_to_hostname(controller_name, controller_hostname,
+                                   sizeof(controller_hostname));
+  if (mdns_init() == ESP_OK)
+    mdns_hostname_set(controller_hostname);
+#endif
+
   // Start services that work on any interface
   web_server_start(80);
-  task_create_spiram(network_monitor_task, "net_mon", 4096, NULL, 5, NULL,
-                     NULL);
-
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  sony_uart_settings_ready();
+#endif
   bool connected = eth_available || wifi_is_connected();
   if (connected) {
     start_airplay_services();
   }
+  task_create_spiram(network_monitor_task, "net_mon", 4096,
+                     (void *)(uintptr_t)connected, 5, NULL, NULL);
 
 #ifdef CONFIG_BT_A2DP_ENABLE
   // Initialize Bluetooth A2DP Sink

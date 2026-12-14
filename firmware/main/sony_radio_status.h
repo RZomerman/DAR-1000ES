@@ -8,6 +8,7 @@ typedef struct {
   uint64_t audio;
   uint64_t stereo;
   bool searching;
+  bool wifi_connecting;
   uint32_t generation;
 } sony_radio_status_t;
 

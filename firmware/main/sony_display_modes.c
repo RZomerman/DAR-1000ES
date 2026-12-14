@@ -98,16 +98,16 @@ void sony_display_mode_text(sony_display_mode_t mode, char *text,
 }
 
 static uint64_t dim_on_ns(const sony_timing_t *timing, unsigned level) {
-  static const unsigned duty[] = {120, 140, 160, 100, 75};
+  static const unsigned duty[] = {0, 100, 140, 180};
   uint64_t slot_ticks = sony_timing_info(timing).slot_samples;
-  return (slot_ticks * 26 * duty[level] + 5000) / 10000 * SONY_TIMING_TICK_NS;
+  return slot_ticks * 26 * duty[level] / 10000 * SONY_TIMING_TICK_NS;
 }
 
 int sony_display_dim_level(const sony_timing_t *timing) {
   if (!timing || timing->hold || timing->pair || timing->alternate_ms ||
       timing->pulses != 1 || sony_timing_validate(timing))
     return -1;
-  for (unsigned level = 0; level < 5; ++level)
+  for (unsigned level = 0; level < 4; ++level)
     if (timing->on_ns == dim_on_ns(timing, level))
       return (int)level;
   return -1;
@@ -118,10 +118,10 @@ bool sony_display_dim_next(sony_timing_t *timing) {
       timing->pulses != 1 || sony_timing_validate(timing))
     return false;
   int level = sony_display_dim_level(timing);
-  unsigned next = level < 0 ? 0 : (unsigned)(level + 1) % 5;
+  unsigned next = level < 0 ? 1 : (unsigned)(level + 1) % 4;
   uint64_t visible_ns = (uint64_t)timing->on_ns + timing->off_ns;
   uint64_t on_ns = dim_on_ns(timing, next);
-  if (!on_ns || on_ns > visible_ns)
+  if (on_ns > visible_ns)
     return false;
   sony_timing_t updated = *timing;
   updated.on_ns = (uint32_t)on_ns;

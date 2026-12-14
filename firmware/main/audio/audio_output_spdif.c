@@ -8,6 +8,11 @@
 #ifdef CONFIG_SONY_SCREEN_BENCH
 #include "sony_spectrum.h"
 #endif
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#include "sony_audio_meter.h"
+#include "sony_audio_io.h"
+#include "sony_startup_sound.h"
+#endif
 #include "driver/i2s_std.h"
 #include "esp_check.h"
 #include "esp_attr.h"
@@ -128,6 +133,9 @@ static void playback_task(void *unused) {
     vTaskDelete(NULL);
     return;
   }
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  sony_startup_sound_output_ready(true);
+#endif
   bool previous_airplay = false;
   uint32_t rate = 0;
   uint32_t generation = 0;
@@ -154,8 +162,13 @@ static void playback_task(void *unused) {
       generation = next_generation;
     }
     uint32_t source_rate = atomic_load(&requested_rate);
-    size_t frames = ap ? audio_receiver_read(pcm, FRAME_SAMPLES + 1) :
-                        radio_read(pcm, FRAME_SAMPLES, &source_rate);
+    size_t frames;
+    frames = ap ? audio_receiver_read(pcm, FRAME_SAMPLES + 1) :
+                  radio_read(pcm, FRAME_SAMPLES, &source_rate);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    if (radio_audio_in_standby())
+      frames = 0;
+#endif
     int16_t *data = pcm;
     if (frames) {
       if (source_rate != rate) {
@@ -186,15 +199,27 @@ static void playback_task(void *unused) {
       data = pcm;
       frames = FRAME_SAMPLES;
     }
+    uint32_t queued_frames = output_queued_frames();
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    int64_t output_us = now_us + (int64_t)queued_frames * 1000000 / OUTPUT_RATE;
+    (void)sony_startup_sound_render(data, frames, output_us, radio_audio_in_standby());
+#else
+    (void)queued_frames;
+#endif
 #ifdef CONFIG_SONY_SCREEN_BENCH
     sony_spectrum_write(data, frames, generation);
 #endif
-    output_queued_frames();
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    sony_audio_meter_write(data, frames, generation);
+#endif
     if (spdif_write(data, frames) != ESP_OK)
       vTaskDelay(pdMS_TO_TICKS(10));
   }
   free(pcm);
   free(output);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  sony_startup_sound_output_ready(false);
+#endif
   led_set_playing(false);
   playback_handle = NULL;
   vTaskDelete(NULL);
@@ -237,6 +262,9 @@ esp_err_t audio_output_init(void) {
   ESP_RETURN_ON_ERROR(i2s_channel_register_event_callback(tx, &callbacks, NULL),
                       TAG, "I2S completion callback");
   ESP_RETURN_ON_ERROR(i2s_channel_enable(tx), TAG, "I2S enable");
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  ESP_RETURN_ON_ERROR(sony_audio_io_enable(), TAG, "Sony audio buffers");
+#endif
   ESP_LOGI(TAG, "48 kHz S/PDIF output on GPIO%d", CONFIG_SPDIF_DO_IO);
   return ESP_OK;
 }

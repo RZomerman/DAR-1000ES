@@ -1,4 +1,8 @@
-# DAR-1000ES internet radio baseline
+# Historical DAR-1000ES internet radio baselines
+
+> **Historical:** The standalone 0.3.32 and earlier information below is not
+> the current split build or wiring. Start at the [project README](../README.md)
+> and [split architecture](../15-split-setup-architecture.md).
 
 ## Current release: 0.3.32
 

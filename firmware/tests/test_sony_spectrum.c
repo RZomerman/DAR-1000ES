@@ -1,4 +1,5 @@
 #include "../main/sony_spectrum_dsp.h"
+#include "../main/sony_text.h"
 
 #include <assert.h>
 #include <math.h>
@@ -26,22 +27,22 @@ int main(void) {
 
   tone(pcm, 85, 683, 0.8f, 0.125f);
   sony_spectrum_analyze(dsp, pcm, 0, levels);
-  assert(levels[6] == 7 && levels[11 + 9] == 5);
+  assert(levels[12] == 7 && levels[19] == 5);
   for (unsigned i = 0; i < 22; ++i)
-    if (i != 6 && i != 20)
+    if (i != 12 && i != 19)
       assert(!levels[i]);
   sony_spectrum_dsp_reset(dsp);
   sony_spectrum_analyze(dsp, pcm, 317, levels);
-  assert(levels[6] == 7 && levels[20] == 5);
+  assert(levels[12] == 7 && levels[19] == 5);
   tone(pcm, 683, 85, 0.125f, 0.8f);
   sony_spectrum_dsp_reset(dsp);
   sony_spectrum_analyze(dsp, pcm, 0, levels);
-  assert(levels[9] == 5 && levels[17] == 7);
+  assert(levels[19] == 5 && levels[12] == 7);
   for (unsigned i = 0; i < 22; ++i)
-    if (i != 9 && i != 17)
+    if (i != 19 && i != 12)
       assert(!levels[i]);
 
-  for (unsigned band = 0; band < 11; ++band) {
+  for (unsigned band = 0; band < SONY_SPECTRUM_BANDS; ++band) {
     float hz =
         sqrtf((float)sony_spectrum_edges[band] * sony_spectrum_edges[band + 1]);
     unsigned bin =
@@ -50,22 +51,25 @@ int main(void) {
     sony_spectrum_dsp_reset(dsp);
     sony_spectrum_analyze(dsp, pcm, 0, levels);
     assert(levels[band] >= 6);
-    for (unsigned i = 0; i < 11; ++i) {
+    for (unsigned i = 0; i < SONY_SPECTRUM_BANDS; ++i) {
       assert(levels[i] <= levels[band]);
-      assert(!levels[11 + i]);
     }
   }
 
   tone(pcm, 85, 85, 0.5f, 0.5f);
   sony_spectrum_dsp_reset(dsp);
   sony_spectrum_analyze(dsp, pcm, 0, levels);
-  for (unsigned i = 0; i < 11; ++i)
-    assert(levels[i] == levels[11 + i]);
-  assert(levels[6] == 6);
+  assert(levels[12] == 6);
+  uint8_t in_phase[22];
+  memcpy(in_phase, levels, sizeof(levels));
+  tone(pcm, 85, 85, 0.5f, -0.5f);
+  sony_spectrum_dsp_reset(dsp);
+  sony_spectrum_analyze(dsp, pcm, 0, levels);
+  assert(!memcmp(in_phase, levels, sizeof(levels)));
   memset(pcm, 0, SONY_SPECTRUM_SIZE * 4);
   sony_spectrum_analyze(dsp, pcm, 0, levels);
   sony_spectrum_analyze(dsp, pcm, 0, levels);
-  assert(levels[6] > 0 && levels[6] < 6);
+  assert(levels[12] > 0 && levels[12] < 6);
   for (unsigned frame = 0; frame < 10; ++frame)
     sony_spectrum_analyze(dsp, pcm, 0, levels);
   for (unsigned i = 0; i < 22; ++i)
@@ -165,17 +169,29 @@ int main(void) {
   }
   assert(!held[0] && !held[1]);
   free(samples);
-  const int64_t times[] = {0, 299999, 300000, 599999, 600000, 700000,
-                           800000, 900000, 1000000, 1499999, 1500000};
-  const unsigned slots[] = {2, 2, 6, 6, 10, 12, 13, 14, 0, 0, 2};
+  const int64_t times[] = {-1, 0, 999999, 1000000, 1999999, 2000000,
+                           2999999, 3000000, 3999999, 4000000, 5000000000};
+  const unsigned dots[] = {0, 0, 0, 1, 1, 2, 2, 3, 3, 0, 0};
+  sony_text_t *loading = malloc(sizeof(*loading));
+  assert(loading && sony_text_parse(loading, "Loading...", 0));
   words[0] = 0x123;
   words[24] = 0x456;
   for (unsigned i = 0; i < sizeof(times) / sizeof(times[0]); ++i) {
     sony_search_frame(times[i], words);
-    for (unsigned slot = 1; slot <= 22; ++slot)
-      assert(words[slot] == (slot == slots[i] ? 0x7ffffffffULL : 0));
+    for (unsigned slot = 1; slot <= 22; ++slot) {
+      bool letter = slot <= 16 && slot > 16 - (7 + dots[i]);
+      assert(words[slot] == (letter ? loading->glyphs[16 - slot] : 0));
+    }
     assert(words[0] == 0x123 && words[24] == 0x456);
   }
+  assert(sony_text_parse(loading, "Wifi connecting ...", 0));
+  sony_wifi_connecting_frame(words);
+  for (unsigned slot = 1; slot <= 22; ++slot) {
+    bool letter = slot <= 20 && slot > 20 - loading->length;
+    assert(words[slot] == (letter ? loading->glyphs[20 - slot] : 0));
+  }
+  assert(words[0] == 0x123 && words[24] == 0x456);
+  free(loading);
   free(dsp);
   free(pcm);
   return 0;
