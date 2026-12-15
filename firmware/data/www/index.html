@@ -1,6 +1,7 @@
 <!DOCTYPE html><html><head>
 <meta charset='UTF-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
+<link rel='icon' href='/favicon.ico?v=es1' type='image/x-icon'>
 <title>AirPlay Receiver</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -47,9 +48,41 @@ input:focus{outline:none;border-color:#e94560}
 .slider-row{display:flex;align-items:center;gap:12px}
 .slider-row input[type=range]{flex:1;accent-color:#e94560}
 .slider-row span{font-size:13px;color:#888;min-width:32px;text-align:right}
+body{background:#faf8f2;color:#1b1814;padding:0;font-family:"Helvetica Neue",Arial,sans-serif}
+.mast{display:flex;align-items:center;gap:24px;padding:18px 4%;background:#221f1c;color:#f5f0e2;border-bottom:1px solid #aa9564}
+.brand{font:700 29px Georgia,serif;letter-spacing:.16em;color:#fff}
+.identity{border-left:1px solid #867652;padding-left:20px;color:#d5c59d;font-size:11px;letter-spacing:.18em;text-transform:uppercase}
+.mast nav{margin-left:auto;display:flex;gap:24px}
+.mast a{color:#e4dac3;text-decoration:none;font-size:11px;letter-spacing:.18em;text-transform:uppercase}
+.mast a:hover{text-decoration:underline;color:#fff}
+.wrap{max-width:1200px;padding:32px 4% 60px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.header,.status-bar{grid-column:1/-1}
+.header{text-align:left;padding:15px 0;border-bottom:1px solid #1b1814}
+.header h1{font-size:42px;font-weight:400}
+.header p{font:italic 20px Georgia,serif;color:#a58a4e}
+.status-bar{background:#eee7d7;color:#423a2b;border-radius:0;text-align:left;margin:0}
+.status-bar.ok{background:#e5efdf;color:#345a29}
+.status-bar.err{background:#f7e2dc;color:#873d2e}
+.card{background:#fff;backdrop-filter:none;border:1px solid #e5dfd1;border-radius:0;padding:28px;margin:0}
+.card h2{color:#1b1814;font-weight:400;font-size:18px;letter-spacing:.14em;text-transform:uppercase}
+.form-group label,.info-item label{color:#857c6c;letter-spacing:.1em}
+input[type=text],input[type=password],select{background:#fff;color:#1b1814;border:0;border-bottom:1px solid #a79c87;border-radius:0}
+input:focus{border-color:#a58a4e;outline:2px solid #d5c59d}
+.btn{border-radius:0;text-transform:uppercase;letter-spacing:.1em}
+.btn-primary{background:#211d19;color:#fff}.btn-primary:hover{background:#806b3c}
+.btn-secondary{background:#f4f0e6;color:#1b1814}.btn-secondary:hover{background:#e8ddc6}
+.wifi-list,.wifi-item,.info-item{border-radius:0}
+.wifi-item,.info-item{background:#f7f4ec}
+.wifi-item:hover,.wifi-item.sel{background:#eee5cf;border-color:#a58a4e}
+.slider-row input[type=range]{accent-color:#a58a4e}
+.msg.ok{background:#e5efdf;color:#345a29}.msg.err{background:#f7e2dc;color:#873d2e}
+.msg.info{background:#eee7d7;color:#423a2b}
+@media(max-width:700px){.mast{flex-wrap:wrap;gap:12px}.mast nav{width:100%;margin:0}.wrap{grid-template-columns:1fr}.header,.status-bar{grid-column:auto}.header h1{font-size:34px}}
 </style></head><body>
+<header class='mast'><span class='brand'>SONY</span><span class='identity'>Extremely High Standard</span>
+<nav aria-label='Main navigation'><a href='/'>Now playing</a><a href='/presets'>Presets</a><a href='/airplay'>AirPlay</a><a href='/settings'>Settings</a></nav></header>
 <div class='wrap'>
-<div class='header'><h1>AirPlay Receiver</h1><p>ESP32 Configuration Panel</p></div>
+<div class='header'><p>Engineered to your taste</p><h1>Settings</h1></div>
 <div id='status-bar' class='status-bar'>Loading...</div>
 <div class='card'><h2>WiFi Network</h2>
 <button class='btn btn-secondary' onclick='scanWiFi()'>Scan Networks</button>
@@ -57,7 +90,8 @@ input:focus{outline:none;border-color:#e94560}
 <div class='form-group'><label>Network Name (SSID)</label><input type='text' id='wifi-ssid' placeholder='Enter or select network'></div>
 <div class='form-group'><label>Password</label><input type='password' id='wifi-pass' placeholder='Enter password'></div>
 <button class='btn btn-primary btn-block' onclick='saveWiFi()'>Connect to WiFi</button>
-<div id='wifi-msg'></div></div>
+<div id='wifi-msg'></div>
+<p id='controller-sync' style='display:none;margin-top:12px;font-size:13px'></p></div>
 <div class='card'><h2>Device Settings</h2>
 <div class='form-group'><label>AirPlay Device Name</label><input type='text' id='dev-name' placeholder='My Speaker'></div>
 <button class='btn btn-primary' onclick='saveName()'>Save Name</button>
@@ -228,6 +262,13 @@ async function loadInfo(){
       document.getElementById('info-ip').textContent=i.ip||'-';
       document.getElementById('info-mac').textContent=i.mac||'-';
       document.getElementById('info-name').textContent=i.device_name||'-';
+      var cs=document.getElementById('controller-sync');
+      if(i.controller_hostname){
+        cs.style.display='';
+        cs.textContent='Controller: '+i.controller_hostname+'.local — '+
+          (i.controller_settings_synced?'settings saved on controller':'waiting to send settings to controller')+
+          '. The Wi-Fi password is sent unencrypted over the wired link.';
+      }
       document.getElementById('info-heap').textContent=Math.round(i.free_heap/1024)+' KB';
       document.getElementById('info-fw').textContent=i.firmware_version||'-';
       function fmtUptime(s){if(s==null)return '-';var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);

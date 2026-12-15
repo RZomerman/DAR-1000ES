@@ -11,6 +11,7 @@ class Element {
   }
   addEventListener(name, callback) { this.events[name] = callback; }
   setAttribute() {}
+  removeAttribute(name) { delete this[name]; }
 }
 const elements = {};
 const requests = [];
@@ -26,11 +27,12 @@ const document = {
   },
   querySelectorAll() { return []; }
 };
-const context = vm.createContext({document, console, AbortSignal,
+const context = vm.createContext({document, console, AbortSignal, URL,
+  window:{location:{href:"http://device/", pathname:"/"}},
   setTimeout() {},
   fetch: async (url, options) => {
     requests.push({url, options});
-    return {ok:true, json:async () => url === "/api/screen" ? {...state} :
+    return {ok:true, headers:{get:() => "offline"}, json:async () => url === "/api/screen" ? {...state} :
       url === "/api/radio/presets" ? Array.from({length:16}, (_, i) =>
         ({number:i + 1, name:i === 0 ? "Test station" : "", url:i === 0 ? "https://example.com/a" : ""})) :
       {source:"Radio", station:"Station", airplay_available:false}};
@@ -44,17 +46,52 @@ vm.runInContext(scripts.at(-1)[1], context);
   assert.equal(requests.filter(r => r.options?.method === "POST").length, 0,
     "Loading the webpage must never start outputs");
   assert.equal(elements["airplay-help"].hidden, true);
+  assert.equal(elements["page-now"].hidden, false);
+  assert.equal(elements["page-presets"].hidden, true);
+  assert.equal(elements["page-airplay"].hidden, true);
+  await vm.runInContext("loadPresets()", context);
   assert.equal(elements["preset-name-1"].value, "Test station");
   assert.equal(elements["preset-url-1"].value, "https://example.com/a");
+  assert.match(elements["preset-sync"].textContent, /offline/);
+  elements["preset-name-1"].value = "Unsaved edit";
+  elements["preset-name-1"].events.input();
+  await vm.runInContext("loadPresets()", context);
+  assert.equal(elements["preset-name-1"].value, "Unsaved edit");
+  vm.runInContext('render({source:"AirPlay", now_playing:{artwork_url:"/api/radio/artwork?v=1"}})', context);
+  assert.equal(elements["album-art"].src, "http://device/api/radio/artwork?v=1");
+  elements["album-art"].events.load({target:elements["album-art"]});
+  assert.equal(elements["album-art"].hidden, false);
+  assert.equal(elements["art-placeholder"].hidden, true);
+  vm.runInContext('render({source:"Radio", now_playing:{}})', context);
+  assert.equal(elements["album-art"].hidden, true);
+  assert.equal(elements["art-placeholder"].hidden, false);
+  vm.runInContext('render({source:"AirPlay", now_playing:{artwork_url:"javascript:alert(1)"}})', context);
+  assert.equal(elements["album-art"].src, undefined);
+  vm.runInContext('render({source:"AirPlay", now_playing:{artwork_url:"/api/radio/artwork?v=2"}})', context);
+  elements["album-art"].events.error({target:elements["album-art"]});
+  assert.equal(elements["album-art"].hidden, true);
+  assert.equal(elements["art-placeholder"].hidden, false);
+  await vm.runInContext("playPreset(1)", context);
+  assert.equal(requests.at(-1).url, "/api/radio/play-preset");
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {number:1});
+  vm.runInContext('render({source:"AirPlay",airplay_cancel_supported:true,now_playing:{}})', context);
+  assert.equal(elements["airplay-disconnect"].disabled, false);
+  await elements["airplay-disconnect"].events.click();
+  assert.equal(requests.at(-1).url, "/api/airplay/disconnect");
+  assert.equal(requests.at(-1).options.method, "POST");
+  vm.runInContext('render({source:"Radio",airplay_cancel_supported:true,now_playing:{}})', context);
+  assert.equal(elements["airplay-disconnect"].disabled, true);
+  vm.runInContext('render({source:"AirPlay",airplay_cancel_supported:false,now_playing:{}})', context);
+  assert.equal(elements["airplay-disconnect"].disabled, true);
   elements["preset-name-16"].value = "Sixteen";
   elements["preset-url-16"].value = "https://example.com/live";
   await vm.runInContext("savePreset(16)", context);
-  assert.deepEqual(JSON.parse(requests.at(-1).options.body),
+  assert.deepEqual(JSON.parse(requests.findLast(r => r.options?.method === "POST").options.body),
     {number:16, name:"Sixteen", url:"https://example.com/live"});
   elements["preset-name-16"].value = "";
   elements["preset-url-16"].value = "";
   await vm.runInContext("savePreset(16)", context);
-  assert.deepEqual(JSON.parse(requests.at(-1).options.body),
+  assert.deepEqual(JSON.parse(requests.findLast(r => r.options?.method === "POST").options.body),
     {number:16, name:"", url:""});
   requests.length = 0;
   assert.match(html, /<option value="1\.2" selected>/);
@@ -151,5 +188,14 @@ vm.runInContext(scripts.at(-1)[1], context);
   vm.runInContext('renderScreen({...screenState,pin_profile:"original"})', context);
   assert.equal(elements["vfd-confirm"].checked, false);
   assert.equal(elements["vfd-start"].disabled, true);
+  vm.runInContext('renderScreen({...screenState,pin_profile:"production",pin_profile_name:"Split controller production"})', context);
+  assert.equal(elements["vfd-start"].disabled, true);
+  elements["vfd-confirm"].checked = true;
+  elements["vfd-confirm"].events.change();
+  assert.equal(elements["vfd-start"].disabled, false);
+  const beforeProduction = requests.length;
+  await vm.runInContext("screenCommand(false)", context);
+  assert.equal(requests.length, beforeProduction + 1);
+  assert.equal(JSON.parse(requests.at(-1).options.body).sample, "Timing");
   console.log("Radio display UI checks passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

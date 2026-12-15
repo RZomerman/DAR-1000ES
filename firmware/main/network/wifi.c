@@ -143,9 +143,10 @@ static void event_handler(void *arg, esp_event_base_t event_base,
 // to avoid overflowing the sys_evt stack.
 static void scan_and_connect_task(void *arg) {
   wifi_config_t cfg;
-  if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK &&
-      strlen((char *)cfg.sta.ssid) > 0) {
-    wifi_select_best_ap((char *)cfg.sta.ssid);
+  if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0]) {
+    char ssid[sizeof(cfg.sta.ssid) + 1] = {0};
+    memcpy(ssid, cfg.sta.ssid, sizeof(cfg.sta.ssid));
+    wifi_select_best_ap(ssid);
   }
   esp_wifi_connect();
   vTaskDelete(NULL);
@@ -309,10 +310,9 @@ void wifi_init_apsta(const char *ap_ssid, const char *ap_password) {
   }
 
   wifi_config_t sta_config = {0};
-  strlcpy((char *)sta_config.sta.ssid, ssid, sizeof(sta_config.sta.ssid));
-  strlcpy((char *)sta_config.sta.password, password,
-          sizeof(sta_config.sta.password));
-  sta_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+  memcpy(sta_config.sta.ssid, ssid, strlen(ssid));
+  memcpy(sta_config.sta.password, password, strlen(password));
+  sta_config.sta.threshold.authmode = password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 
   // Configure AP and save for later re-enable
   const char *default_ssid = ap_ssid ? ap_ssid : CONFIG_DEFAULT_AP_SSID;

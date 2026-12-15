@@ -4,6 +4,10 @@
 #include "sony_vfd.h"
 #include "sony_pins.h"
 #include "sony_spectrum.h"
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+#include "sony_controller_io.h"
+#include "sony_startup.h"
+#endif
 
 #include "cJSON.h"
 #include "driver/gpio.h"
@@ -18,6 +22,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+#define sony_spectrum_init() ESP_OK
+#define sony_spectrum_enable(enabled) ((void)(enabled))
+#endif
+
 #define GRID_DATA     SONY_GRID_DATA
 #define GRID_CLOCK    SONY_GRID_CLOCK
 #define GRID_CLEAR    SONY_CLEAR
@@ -27,6 +36,16 @@
 #define SLOT_US       301
 #define TEST_FRAMES   64
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static const sony_pin_profile_t pin_profiles[] = {
+    {.id = "production",
+     .name = "Split controller production",
+     .pins = {GPIO_NUM_7, GPIO_NUM_15, GPIO_NUM_16, GPIO_NUM_18, GPIO_NUM_8,
+              GPIO_NUM_17}},
+};
+static atomic_uint pin_profile_index = 0;
+#define RADIO_PIN_PROFILE 0
+#else
 static const sony_pin_profile_t pin_profiles[] = {
     {.id = "original",
      .name = "Original / TXS0108E",
@@ -38,6 +57,8 @@ static const sony_pin_profile_t pin_profiles[] = {
               GPIO_NUM_39}},
 };
 static atomic_uint pin_profile_index = 1;
+#define RADIO_PIN_PROFILE 1
+#endif
 
 const sony_pin_profile_t *sony_pins_get(void) {
   return &pin_profiles[atomic_load(&pin_profile_index)];
@@ -64,6 +85,12 @@ static int64_t output_frame_us;
 static sony_text_t scrolling_text;
 static bool display_dim = true;
 static atomic_bool running;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static atomic_bool preview_only;
+static bool preview_start_requested;
+static bool startup_requested;
+static sony_startup_t startup;
+#endif
 static atomic_bool stop_requested;
 static atomic_uint completed_frames;
 static atomic_int last_error;
@@ -95,6 +122,18 @@ static struct {
   uint32_t generation;
   bool active, assigned, result_ready;
 } preset_overlay;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static uint64_t menu_words[22];
+static bool menu_active, menu_storing;
+static sony_text_t check_text;
+
+void sony_screen_menu_indicators(bool browsing, bool storing) {
+  (void)browsing;
+  portENTER_CRITICAL(&frame_lock);
+  menu_storing = storing;
+  portEXIT_CRITICAL(&frame_lock);
+}
+#endif
 
 static esp_err_t show_text(const char *utf8, bool scroll, bool dim,
                           unsigned width, const sony_radio_status_t *radio,
@@ -220,6 +259,45 @@ static bool preset_text(const char *value, uint64_t output[22]) {
   return valid;
 }
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+void sony_screen_menu_text(const char *message) {
+  uint64_t text[22] = {0};
+  bool active = message && preset_text(message, text);
+  portENTER_CRITICAL(&frame_lock);
+  menu_active = active;
+  memcpy(menu_words, text, sizeof(menu_words));
+  portEXIT_CRITICAL(&frame_lock);
+}
+
+void sony_screen_check_text(const char *message) {
+  sony_text_t *text = message ? calloc(1, sizeof(*text)) : NULL;
+  bool active = text && sony_text_parse(text, message, esp_timer_get_time());
+  portENTER_CRITICAL(&frame_lock);
+  if (active)
+    check_text = *text;
+  else
+    check_text.active = false;
+  portEXIT_CRITICAL(&frame_lock);
+  free(text);
+}
+
+static bool menu_overlay_frame(uint64_t frame[26]) {
+  if (check_text.active) {
+    sony_text_frame_width(&check_text, esp_timer_get_time(), frame, 22);
+    return true;
+  }
+  if (!menu_active)
+    return false;
+  for (unsigned i = 0; i < 22; ++i)
+    frame[22 - i] = menu_words[i];
+  if (menu_storing)
+    frame[25] |= 0x02;
+  else
+    frame[25] &= ~0x02ULL;
+  return true;
+}
+#endif
+
 void sony_vfd_preset_start(unsigned number, uint32_t generation, bool assigned) {
   if (number < 1 || number > 16)
     return;
@@ -309,6 +387,10 @@ esp_err_t sony_screen_set_display_mode(sony_display_mode_t mode) {
     return ESP_ERR_NO_MEM;
   portENTER_CRITICAL(&frame_lock);
   ready = radio_controls_ready();
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  if (ready)
+    startup.active = false;
+#endif
   if (ready && radio_display_mode != mode) {
     radio_display_mode = mode;
     follow_spectrum = spectrum;
@@ -328,12 +410,19 @@ esp_err_t sony_screen_set_display_mode(sony_display_mode_t mode) {
 }
 
 esp_err_t sony_screen_display_mode_press(bool long_press) {
-  if (!long_press)
-    return sony_screen_set_display_mode(
-        (sony_screen_display_mode() + 1) % SONY_DISPLAY_MODE_COUNT);
+  if (!long_press) {
+    sony_display_mode_t mode = sony_screen_display_mode();
+    do {
+      mode = (mode + 1) % SONY_DISPLAY_MODE_COUNT;
+    } while (mode == SONY_DISPLAY_ESP_IP || mode == SONY_DISPLAY_VU_STEREO);
+    return sony_screen_set_display_mode(mode);
+  }
   esp_err_t err = ESP_ERR_INVALID_STATE;
   portENTER_CRITICAL(&frame_lock);
   if (radio_controls_ready()) {
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    startup.active = false;
+#endif
     sony_timing_t timing = display_timing;
     if (sony_display_dim_next(&timing)) {
       display_timing = timing;
@@ -548,8 +637,31 @@ static void record_output_frame(const uint64_t frame[26]) {
   portEXIT_CRITICAL(&frame_lock);
 }
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static esp_err_t prepare_scan_outputs(void) {
+  bool preview_scan = atomic_load(&preview_only);
+  esp_err_t err = preview_scan ? sony_controller_display_buffers(false) : ESP_OK;
+  if (err == ESP_OK)
+    err = hold_idle_outputs();
+  if (err == ESP_OK && !preview_scan && !atomic_load(&stop_requested))
+    err = sony_controller_display_buffers(true);
+  return err;
+}
+#endif
+
 static void scan_task(void *unused) {
   (void)unused;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  esp_err_t start_err = prepare_scan_outputs();
+  if (start_err != ESP_OK) {
+    (void)sony_controller_display_buffers(false);
+    atomic_store(&last_error, start_err);
+    sony_spectrum_enable(false);
+    atomic_store(&running, false);
+    vTaskDelete(NULL);
+    return;
+  }
+#endif
   if (atomic_load(&display_requested)) {
     portENTER_CRITICAL(&frame_lock);
     output_valid = false;
@@ -572,7 +684,12 @@ static void scan_task(void *unused) {
       sony_timing_t timing;
       unsigned revision;
       bool searching;
+      bool wifi_connecting;
       int64_t search_start;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+      sony_startup_t startup_frame;
+      bool render_startup = false;
+#endif
       portENTER_CRITICAL(&frame_lock);
       if (!follow_spectrum)
         sony_text_frame_width(&scrolling_text, esp_timer_get_time(), words,
@@ -581,11 +698,52 @@ static void scan_task(void *unused) {
       dim = display_dim;
       timing = display_timing;
       revision = atomic_load(&timing_revision);
-      bool overlay = follow_radio &&
-                     preset_overlay_frame(esp_timer_get_time(), frame);
-      searching = !overlay && follow_radio && last_radio_status.searching;
+      bool overlay = false;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+      overlay = follow_radio && menu_overlay_frame(frame);
+      if (startup.active &&
+          (overlay || preset_overlay.active || !follow_radio || timing.hold ||
+           timing.pair || atomic_load(&stop_requested)))
+        startup.active = false;
+      if (!overlay && startup.active) {
+        startup_frame = startup;
+        render_startup = true;
+      }
+#endif
+      if (!overlay)
+        overlay = follow_radio && preset_overlay_frame(esp_timer_get_time(), frame);
+      wifi_connecting = !overlay && follow_radio &&
+                        last_radio_status.wifi_connecting;
+      searching = !overlay && follow_radio && last_radio_status.searching &&
+                  !wifi_connecting;
       search_start = search_started_us;
       portEXIT_CRITICAL(&frame_lock);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+      if (render_startup) {
+        wifi_connecting = false;
+        uint64_t animation[26];
+        bool visible = sony_startup_frame(&startup_frame, esp_timer_get_time(),
+                                          animation);
+        portENTER_CRITICAL(&frame_lock);
+        bool accepted = startup.active && !menu_active && !check_text.active &&
+                        !preset_overlay.active && follow_radio &&
+                        !atomic_load(&stop_requested);
+        if (accepted)
+          startup = startup_frame;
+        portEXIT_CRITICAL(&frame_lock);
+        if (accepted && visible) {
+          memcpy(frame, animation, sizeof(frame));
+          searching = false;
+          timing = (sony_timing_t){
+              .setup_ns = 500, .clock_low_ns = 1000, .clock_high_ns = 1000,
+              .strobe_ns = 5000, .latch_guard_ns = 10000,
+              .blank_before_ns = 10000, .blank_after_ns = 10000,
+              .on_ns = 78000, .off_ns = 84500, .pulses = 1};
+        }
+      }
+#endif
+      if (wifi_connecting)
+        sony_wifi_connecting_frame(frame);
       if (searching)
         sony_search_frame(esp_timer_get_time() - search_start, frame);
       if (timed && timing.hold && timing.alternate_ms) {
@@ -699,6 +857,11 @@ static void scan_task(void *unused) {
     esp_err_t idle_err = hold_idle_outputs();
     if (err == ESP_OK)
       err = idle_err;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    esp_err_t buffer_err = sony_controller_display_buffers(false);
+    if (err == ESP_OK)
+      err = buffer_err;
+#endif
     atomic_store(&last_error, err);
     atomic_store(&active_held_slot, -1);
     sony_spectrum_enable(false);
@@ -721,6 +884,13 @@ static void scan_task(void *unused) {
     } else {
       restore_idle_outputs();
     }
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    esp_err_t idle_err = hold_idle_outputs();
+    esp_err_t buffer_err = sony_controller_display_buffers(false);
+    if (err == ESP_OK)
+      err = idle_err != ESP_OK ? idle_err : buffer_err;
+    atomic_store(&last_error, err);
+#endif
     atomic_store(&running, false);
     vTaskDelete(NULL);
     return;
@@ -745,6 +915,11 @@ static void scan_task(void *unused) {
     err = blank;
   atomic_store(&last_error, err);
   restore_idle_outputs();
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  esp_err_t buffer_err = sony_controller_display_buffers(false);
+  if (err == ESP_OK && buffer_err != ESP_OK)
+    atomic_store(&last_error, buffer_err);
+#endif
   atomic_store(&running, false);
   vTaskDelete(NULL);
 }
@@ -754,14 +929,14 @@ static esp_err_t start_radio_display_locked(sony_display_mode_t mode) {
       .setup_ns = 500, .clock_low_ns = 1000, .clock_high_ns = 1000,
       .strobe_ns = 5000, .latch_guard_ns = 10000,
       .blank_before_ns = 10000, .blank_after_ns = 10000,
-      .on_ns = 93625, .off_ns = 68875, .pulses = 1};
+      .on_ns = 78000, .off_ns = 84500, .pulses = 1};
   portENTER_CRITICAL(&frame_lock);
   if (remembered_radio_timing_valid)
     timing = remembered_radio_timing;
   portEXIT_CRITICAL(&frame_lock);
   bool spectrum = sony_display_mode_graphical(mode);
   esp_err_t err = ESP_OK;
-  if (atomic_load(&running) || atomic_load(&pin_profile_index) != 1)
+  if (atomic_load(&running) || atomic_load(&pin_profile_index) != RADIO_PIN_PROFILE)
     err = ESP_ERR_INVALID_STATE;
   else if (sony_timing_validate(&timing))
     err = ESP_ERR_INVALID_ARG;
@@ -770,6 +945,12 @@ static esp_err_t start_radio_display_locked(sony_display_mode_t mode) {
   if (err == ESP_OK && atomic_exchange(&running, true))
     err = ESP_ERR_INVALID_STATE;
   if (err == ESP_OK) {
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    atomic_store(&preview_only, preview_start_requested);
+    startup.active = false;
+    if (startup_requested)
+      (void)sony_startup_begin(&startup, esp_timer_get_time());
+#endif
     portENTER_CRITICAL(&frame_lock);
     scrolling_text.active = false;
     preset_overlay.active = false;
@@ -794,6 +975,9 @@ static esp_err_t start_radio_display_locked(sony_display_mode_t mode) {
       sony_spectrum_enable(false);
       portENTER_CRITICAL(&frame_lock);
       follow_radio = follow_spectrum = false;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+      startup.active = false;
+#endif
       portEXIT_CRITICAL(&frame_lock);
       atomic_store(&display_requested, false);
       atomic_store(&timing_requested, false);
@@ -815,6 +999,37 @@ esp_err_t sony_screen_start_from_check(void) {
   return err;
 }
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+esp_err_t sony_screen_audio_output(bool release_relay, bool digital, bool playing) {
+  if (!control_lock)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(control_lock, portMAX_DELAY);
+  esp_err_t err = sony_controller_io_audio(release_relay, digital, playing);
+  xSemaphoreGive(control_lock);
+  return err;
+}
+
+esp_err_t sony_screen_startup(void) {
+  if (!control_lock)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(control_lock, portMAX_DELAY);
+  startup_requested = true;
+  esp_err_t err = start_radio_display_locked(SONY_DISPLAY_NOW_PLAYING);
+  startup_requested = false;
+  xSemaphoreGive(control_lock);
+  return err;
+}
+
+esp_err_t sony_screen_start_from_boot(void) {
+  if (!control_lock)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(control_lock, portMAX_DELAY);
+  esp_err_t err = start_radio_display_locked(SONY_DISPLAY_NOW_PLAYING);
+  xSemaphoreGive(control_lock);
+  return err;
+}
+#endif
+
 static esp_err_t display_button_action_locked(bool long_press) {
   if (long_press)
     return sony_screen_display_mode_press(true);
@@ -826,6 +1041,9 @@ static esp_err_t display_button_action_locked(bool long_press) {
   if (ready && last) {
     remember_radio_timing_locked();
     atomic_store(&stop_requested, true);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    startup.active = false;
+#endif
     follow_radio = follow_spectrum = false;
   }
   portEXIT_CRITICAL(&frame_lock);
@@ -847,15 +1065,55 @@ esp_err_t sony_screen_display_button_press(bool long_press) {
 
 bool sony_screen_is_running(void) { return atomic_load(&running); }
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+bool sony_screen_is_preview(void) {
+  return atomic_load(&running) && atomic_load(&preview_only);
+}
+
+esp_err_t sony_screen_virtual_check(void) {
+  if (!control_lock)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(control_lock, portMAX_DELAY);
+  preview_start_requested = true;
+  esp_err_t err = start_radio_display_locked(SONY_DISPLAY_VU_STEREO);
+  preview_start_requested = false;
+  xSemaphoreGive(control_lock);
+  return err;
+}
+
+esp_err_t sony_screen_virtual_display_button(bool long_press) {
+  if (!control_lock)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(control_lock, portMAX_DELAY);
+  esp_err_t err = ESP_ERR_INVALID_STATE;
+  if (!atomic_load(&running) || atomic_load(&preview_only)) {
+    preview_start_requested = true;
+    err = display_button_action_locked(long_press);
+    preview_start_requested = false;
+  }
+  xSemaphoreGive(control_lock);
+  return err;
+}
+#endif
+
 static void stop_display_locked(void) {
   portENTER_CRITICAL(&frame_lock);
   remember_radio_timing_locked();
   atomic_store(&stop_requested, true);
   follow_radio = follow_spectrum = false;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  startup.active = false;
+#endif
   portEXIT_CRITICAL(&frame_lock);
   sony_spectrum_enable(false);
-  if (!atomic_load(&running))
+  if (!atomic_load(&running)) {
     restore_idle_outputs();
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    esp_err_t err = sony_controller_display_buffers(false);
+    if (err != ESP_OK)
+      atomic_store(&last_error, err);
+#endif
+  }
 }
 
 void sony_screen_stop(void) {
@@ -866,6 +1124,7 @@ void sony_screen_stop(void) {
   xSemaphoreGive(control_lock);
 }
 
+#ifndef CONFIG_SONY_SPLIT_CONTROLLER
 static esp_err_t release_profile(const sony_pin_profile_t *profile) {
   uint64_t mask = 0;
   for (unsigned i = 0; i < 6; ++i)
@@ -876,8 +1135,14 @@ static esp_err_t release_profile(const sony_pin_profile_t *profile) {
                           .pull_down_en = GPIO_PULLDOWN_DISABLE};
   return gpio_config(&config);
 }
+#endif
 
 static esp_err_t select_pin_profile(const char *id) {
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  if (strcmp(id, "production"))
+    return ESP_ERR_INVALID_ARG;
+  return atomic_load(&running) ? ESP_ERR_INVALID_STATE : ESP_OK;
+#else
   unsigned selected = 0;
   for (; selected < sizeof(pin_profiles) / sizeof(pin_profiles[0]); ++selected)
     if (!strcmp(id, pin_profiles[selected].id))
@@ -904,6 +1169,7 @@ static esp_err_t select_pin_profile(const char *id) {
     restore_idle_outputs();
   }
   return err;
+#endif
 }
 
 esp_err_t sony_screen_init(void) {
@@ -925,6 +1191,19 @@ static esp_err_t status_handler(httpd_req_t *req) {
   cJSON_AddBoolToObject(root, "running", atomic_load(&running));
   cJSON_AddStringToObject(root, "pin_profile", sony_pins_get()->id);
   cJSON_AddStringToObject(root, "pin_profile_name", sony_pins_get()->name);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  int buffers = sony_controller_display_buffers_state();
+  if (buffers < 0)
+    cJSON_AddNullToObject(root, "display_buffers_enabled");
+  else
+    cJSON_AddBoolToObject(root, "display_buffers_enabled", buffers != 0);
+  int control_buffer = sony_controller_io_get(SONY_IO_U2);
+  if (control_buffer < 0)
+    cJSON_AddNullToObject(root, "control_buffer_enabled");
+  else
+    cJSON_AddBoolToObject(root, "control_buffer_enabled", control_buffer != 0);
+  cJSON_AddBoolToObject(root, "preview_only", sony_screen_is_preview());
+#endif
   cJSON_AddBoolToObject(
       root, "levels_dynamic",
       atomic_load(&running) &&
@@ -948,8 +1227,14 @@ static esp_err_t status_handler(httpd_req_t *req) {
     memcpy(output, output_words, sizeof(output));
   int64_t output_age = valid_output ? esp_timer_get_time() - output_frame_us : -1;
   memcpy(frame, words, sizeof(frame));
-  if (follow_radio && atomic_load(&running))
-    preset_overlay_frame(esp_timer_get_time(), frame);
+  if (follow_radio && atomic_load(&running)) {
+    bool overlay = false;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    overlay = menu_overlay_frame(frame);
+#endif
+    if (!overlay)
+      preset_overlay_frame(esp_timer_get_time(), frame);
+  }
   bool dim = display_dim;
   bool scrolling = !follow_spectrum && scrolling_text.active &&
                    scrolling_text.scroll && scrolling_text.length > scrolling_width;
@@ -968,6 +1253,10 @@ static esp_err_t status_handler(httpd_req_t *req) {
                         atomic_load(&running) &&
                             atomic_load(&timing_requested) &&
                             atomic_load(&display_requested));
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  cJSON_AddNumberToObject(root, "dma_reclaims", sony_scan_dma_reclaims());
+  cJSON_AddNumberToObject(root, "dma_mount_errors", sony_scan_dma_mount_errors());
+#endif
   portENTER_CRITICAL(&frame_lock);
   bool radio_following = follow_radio;
   bool spectrum_following = follow_spectrum;
@@ -1118,6 +1407,17 @@ static esp_err_t control_handler_unlocked(httpd_req_t *req) {
   cJSON *profile = cJSON_GetObjectItemCaseSensitive(root, "pin_profile");
   cJSON *action = cJSON_GetObjectItemCaseSensitive(root, "display_action");
   cJSON *mode_item = cJSON_GetObjectItemCaseSensitive(root, "display_mode");
+  cJSON *preview = cJSON_GetObjectItemCaseSensitive(root, "preview_only");
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  if (preview && (!cJSON_IsBool(preview) || !cJSON_IsString(sample) ||
+                  (strcmp(sample->valuestring, "Timing") &&
+                   strcmp(sample->valuestring, "Display")))) {
+#else
+  if (preview) {
+#endif
+    cJSON_Delete(root);
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid preview request");
+  }
   if (action || (mode_item && !sample)) {
     sony_display_mode_t mode = SONY_DISPLAY_NOW_PLAYING;
     bool valid_action = cJSON_IsString(action) &&
@@ -1339,6 +1639,9 @@ static esp_err_t control_handler_unlocked(httpd_req_t *req) {
       }
     }
     bool valid = cJSON_IsTrue(confirmed) || cJSON_IsTrue(live);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    valid = valid || cJSON_IsTrue(preview);
+#endif
     valid = valid && cJSON_IsArray(array) && cJSON_GetArraySize(array) == 26;
     for (unsigned i = 0; i < 26 && valid; ++i) {
       cJSON *item = cJSON_GetArrayItem(array, i);
@@ -1362,7 +1665,11 @@ static esp_err_t control_handler_unlocked(httpd_req_t *req) {
     }
     if (atomic_load(&running)) {
       if (!atomic_load(&display_requested) || atomic_load(&stop_requested) ||
-          timed != atomic_load(&timing_requested)) {
+          timed != atomic_load(&timing_requested)
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+          || cJSON_IsTrue(preview) != atomic_load(&preview_only)
+#endif
+          ) {
         cJSON_Delete(root);
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_sendstr(req,
@@ -1398,6 +1705,9 @@ static esp_err_t control_handler_unlocked(httpd_req_t *req) {
       httpd_resp_set_status(req, "409 Conflict");
       return httpd_resp_sendstr(req, "Scan already running");
     }
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    atomic_store(&preview_only, cJSON_IsTrue(preview));
+#endif
     portENTER_CRITICAL(&frame_lock);
     scrolling_text.active = false;
     preset_overlay.active = false;
@@ -1451,6 +1761,9 @@ static esp_err_t control_handler_unlocked(httpd_req_t *req) {
     httpd_resp_set_status(req, "409 Conflict");
     return httpd_resp_sendstr(req, "Scan already running");
   }
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  atomic_store(&preview_only, false);
+#endif
   atomic_store(&display_requested, false);
   capture_requested = captured;
   frequency_capture_requested =
@@ -1482,6 +1795,87 @@ static esp_err_t control_handler(httpd_req_t *req) {
   return err;
 }
 
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static const char *const io_names[SONY_IO_COUNT] = {
+    "u2", "u3", "u4", "a_mute", "d_mute", "relay"};
+
+static esp_err_t io_status_handler(httpd_req_t *req) {
+  int values[SONY_IO_COUNT];
+  xSemaphoreTake(control_lock, portMAX_DELAY);
+  for (unsigned i = 0; i < SONY_IO_COUNT; ++i)
+    values[i] = sony_controller_io_get(i);
+  bool active = atomic_load(&running);
+  xSemaphoreGive(control_lock);
+  cJSON *root = cJSON_CreateObject();
+  if (!root)
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+  for (unsigned i = 0; i < SONY_IO_COUNT; ++i) {
+    if (values[i] < 0)
+      cJSON_AddNullToObject(root, io_names[i]);
+    else
+      cJSON_AddBoolToObject(root, io_names[i], values[i] != 0);
+  }
+  cJSON_AddBoolToObject(root, "display_running", active);
+  char *json = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!json)
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  esp_err_t err = httpd_resp_sendstr(req, json);
+  free(json);
+  return err;
+}
+
+static esp_err_t io_control_handler(httpd_req_t *req) {
+  char body[192];
+  if (!req->content_len || req->content_len >= sizeof(body))
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
+  size_t used = 0;
+  while (used < req->content_len) {
+    int n = httpd_req_recv(req, body + used, req->content_len - used);
+    if (n <= 0)
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+    used += n;
+  }
+  body[used] = 0;
+  cJSON *root = cJSON_Parse(body);
+  cJSON *signal = cJSON_GetObjectItemCaseSensitive(root, "signal");
+  cJSON *value = cJSON_GetObjectItemCaseSensitive(root, "value");
+  cJSON *confirmed = cJSON_GetObjectItemCaseSensitive(root, "confirmed");
+  unsigned index = 0;
+  if (cJSON_IsString(signal)) {
+    for (; index < SONY_IO_COUNT; ++index)
+      if (!strcmp(signal->valuestring, io_names[index]))
+        break;
+  } else {
+    index = SONY_IO_COUNT;
+  }
+  if (index == SONY_IO_COUNT || !cJSON_IsBool(value) ||
+      (cJSON_IsTrue(value) && !cJSON_IsTrue(confirmed))) {
+    cJSON_Delete(root);
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                               "Select a signal and confirm before enabling or setting HIGH");
+  }
+  bool desired = cJSON_IsTrue(value);
+  cJSON_Delete(root);
+  xSemaphoreTake(control_lock, portMAX_DELAY);
+  esp_err_t err = (index == SONY_IO_U3 || index == SONY_IO_U4) &&
+                          atomic_load(&running)
+                      ? ESP_ERR_INVALID_STATE
+                      : sony_controller_io_set(index, desired);
+  xSemaphoreGive(control_lock);
+  if (err == ESP_ERR_INVALID_STATE) {
+    httpd_resp_set_status(req, "409 Conflict");
+    return httpd_resp_sendstr(req, "Stop the display before changing U3/U4; enable U2 only with all controls LOW");
+  }
+  if (err != ESP_OK)
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                               "GPIO command failed; state may be unknown");
+  return io_status_handler(req);
+}
+#endif
+
 esp_err_t sony_screen_register_http(httpd_handle_t server) {
   httpd_uri_t status = {
       .uri = "/api/screen", .method = HTTP_GET, .handler = status_handler};
@@ -1490,5 +1884,15 @@ esp_err_t sony_screen_register_http(httpd_handle_t server) {
   esp_err_t err = httpd_register_uri_handler(server, &status);
   if (err == ESP_OK)
     err = httpd_register_uri_handler(server, &control);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  httpd_uri_t io_status = {
+      .uri = "/api/controller/io", .method = HTTP_GET, .handler = io_status_handler};
+  httpd_uri_t io_control = {
+      .uri = "/api/controller/io", .method = HTTP_POST, .handler = io_control_handler};
+  if (err == ESP_OK)
+    err = httpd_register_uri_handler(server, &io_status);
+  if (err == ESP_OK)
+    err = httpd_register_uri_handler(server, &io_control);
+#endif
   return err;
 }

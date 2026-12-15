@@ -43,5 +43,10 @@ vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
             {sequence:2,pressed:false,row:2,column:3,code:24}]})`, context);
   assert.match(elements.events.textContent, /PRESS  ROW2 COL3/);
   assert.match(elements.events.textContent, /RELEASE  ROW2 COL3/);
+  vm.runInContext(`render({present:false,scanning:false,hardware_scan_active:false,
+    rows:0,columns:0,errors:0,overflows:0,last_error:"ESP_OK",events:[],
+    sda_gpio:42,scl_gpio:41,reset_gpio:1,interrupt_gpio:2})`, context);
+  assert.match(elements.wiring.textContent, /SCL GPIO41, SDA GPIO42/);
+  assert.match(elements.wiring.textContent, /RESET GPIO1 released, INT GPIO2/);
   console.log("Keypad UI safety and event checks passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

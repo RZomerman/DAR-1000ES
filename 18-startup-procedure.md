@@ -1,13 +1,41 @@
-# Startup procedure: proposed sequence and user instructions
+# Startup procedure and user instructions
+
+> The split startup animation is implemented without startup sound. The
+> proposed targets and older version-specific observations below are retained
+> as development history, not a statement that every target was completed.
+> The installed sound was recovered from an older ESP; it has not been
+> confirmed to be the high-bell sound originally remembered.
 
 ## Status and scope
 
-**Design specification, not installed behavior.** This chapter specifies a
-future authorized power-on sequence. It does not implement firmware, establish
-an electrical interlock, or authorize connected reset, flashing or automatic
-display start. The present AHCT-v2 display must remain **boot-stopped** until
-a verified hardware interlock exists. “Release the screen” means release an
-animation only after electrical readiness, not bypass the hardware-ready check.
+### Controller panic investigation
+
+A natural controller crash captured on USB matched the installed ELF
+`7ac056ef9`. The i80 display ISR called `gdma_link_mount_buffers`, which
+rejected descriptors retaining DMA ownership. Its error log entered normal
+`vprintf` through the WebSocket log hook and aborted while acquiring a newlib
+lock. This matches the earlier captured crash signature; the seven resets
+observed by HTTP monitoring do not have individual retained backtraces.
+
+The controller now reclaims only its own completed scan descriptors, after
+the LCD completion notification and before reuse. ISR logging bypasses stdio
+and task mutexes. `/api/screen` exposes `dma_reclaims` and `dma_mount_errors`.
+An abort wrapper commands D.MUTE LOW and disables display buffers without
+locks, leaving U2 unchanged so the mute command can propagate. It does not
+cover every exception/watchdog path or guarantee Sony-side levels through
+reset; independent hardware reset/power-loss protection remains necessary.
+
+Station loading now shows `Loading`, `Loading.`, `Loading..`, `Loading...`,
+adding one dot per second and repeating every four seconds.
+
+The split controller starts the snow/title/tagline animation immediately after
+initializing its safe GPIO and display outputs, before UART, storage or network
+initialization, then returns to live Now Playing. It does not wait for or play
+startup audio. It scans at 1% per-grid duty during the artwork.
+The user supplied a 1.8% full-screen duty limit; connected display power
+sequencing, current and reset behavior have not been independently measured.
+There is no hardware-ready check or electrical interlock. Keep the display
+disconnected until the complete electrical path is verified.
 
 The requested experience is:
 
@@ -25,20 +53,19 @@ The requested experience is:
 The sequence/content and persistence of all three selections above are user
 requirements. Timings, density, startup-artwork brightness limits, skip
 controls and when station audio starts remain recommendations or open decisions.
-The startup sound direction is light, short and high fidelity: high bells for
-the snow entry and title reveal, and a soft, airy swoosh for the star transition.
+The originally requested sound direction was high bells and an airy swoosh.
 
 ### Current implementation versus target
 
 | Area | Current repository behavior | Proposed target |
 | --- | --- | --- |
-| Display boot | AHCT-v2 GPIO profile, output stopped; no Sony power or display-buffer `/OE` sensing/control | Automatic sequence only after verified independent hardware protection and software readiness |
-| Radio boot | Controller-local radio defaults to NPO Radio 2 | Restore the last used station from the status file, not the hardcoded boot station |
-| Display memory | Mode/DIM not restored across reboot; initial radio brightness is 1.2% per-grid duty; pre-OFF brightness is remembered only in RAM | Restore saved brightness and selected mode, including OFF, from the status file; artwork load limits still need electrical validation |
-| Saved radio data | Custom URL and assigned preset records are stored in NVS; this is not last-station restore | Persistent status file containing station identity/name/direct stream URL, brightness and display mode; never rewrite presets during startup |
-| Two ESPs | Controller still decodes radio locally; UART is diagnostic PING/PONG/MAP/ACK, not playback control | Controller renders/keypad/UI; audio ESP eventually connects, decodes and reports actual playback |
-| Power button | POWER mapping unverified/disabled in the 0.3.48 virtual panel | Verified power-event detection/coordination remains to be designed |
-| Startup artwork | No sequence specified here is implemented | Temporary, bounded matrix overlay; no persistent “startup display mode” |
+| Display boot | Split controller automatically starts Now Playing and enables U3/U4 without Sony power or display-buffer `/OE` sensing | Automatic animation only after verified independent hardware protection and software readiness |
+| Radio boot | Last successfully playing station is remembered in NVS; NPO Radio 2 is the fallback | Preserve the selected station across reboot |
+| Display memory | Mode/DIM not restored across reboot; initial radio brightness is 1% per-grid duty; pre-OFF brightness is remembered only in RAM | Restore saved brightness and selected mode, including OFF, from the status file |
+| Saved radio data | Last station, custom URL and assigned presets are stored in NVS; brightness and display mode are not persisted | Preserve station, brightness and display mode without rewriting presets |
+| Two ESPs | Controller starts the silent animation independently and forwards station selections; the audio ESP decodes and reports playback over UART | Independent startup with persistence across both ESPs |
+| Power button | Virtual POWER requests standby; physical mapping remains unverified | Verify physical power-event detection |
+| Startup artwork | Snow, title, tagline and blank frame run as a boot overlay at 1% duty; menu, display control or stop cancels it | Temporary, bounded matrix overlay; no persistent “startup display mode” |
 
 Primary evidence: [operating guide](13-screen-driver-operating-guide.md),
 [display specification](08-esp-display-driver-specification.md) and
@@ -113,14 +140,27 @@ the specification rather than silently treating sparse snow as full fill.
 
 ## Startup sound direction
 
-**Required creative direction, not installed behavior:** a short,
-light, high-fidelity sonic signature synchronized with the animation. Use
-delicate high bells in the first and second stages, followed by a soft swoosh
-for the final stage. Avoid a loud boot jingle, heavy bass impact, harsh
-high-frequency transients or a long reverb tail.
+**Current implementation:** the controller starts the display without sending
+startup-sound commands or waiting for the audio ESP. Normal playback uses
+fresh audio status and does not wait for the animation. After the animation,
+a fresh audio-side disconnected Wi-Fi status displays `Wifi connecting ...`;
+a missing or stale link is not treated as a confirmed Wi-Fi failure.
 
-The following cue placement is a recommendation for auditioning, not locked
-timing:
+**Historical implementation:** the six-second sound recovered from the older
+audio ESP is `media/recovered-startup.wav` (48 kHz, 16-bit stereo). Its samples
+are unchanged; a quarter-second of silence is appended for the existing
+6.25-second startup window. The playback file is `firmware/assets/startup.pcm`;
+the audio ESP requires its exact SHA-256-checked file at `/spiffs/startup.pcm`.
+Use a low external amplifier volume when first testing; digital peak level
+does not determine acoustic loudness.
+
+Previously, the controller waited up to 10 seconds for the audio ESP and its
+sound asset. When both were ready, a UART handshake started the sound and
+animation together, and station audio was held until the sound finished.
+The audio-side sound support remains for compatibility but is no longer
+requested by the controller.
+
+The earlier, superseded bells-and-swoosh direction was:
 
 | Visual stage | Proposed sound |
 | --- | --- |
@@ -528,13 +568,10 @@ flashing/reset/service is safe without a separately verified procedure.
 
 ### Today
 
-The startup animation is a proposal, not something already installed. An ESP
-reboot currently leaves the display stopped; radio normally starts at NPO
-Radio 2 rather than restoring your last station. Do not remove the
-hardware-ready check or repeatedly reset the connected ESP to try the effect.
-Follow the [current operating guide](13-screen-driver-operating-guide.md)
-for hardware preparation and authorized DISPLAY/CHECK use. Those controls
-do not sense Sony power or buffer readiness.
+The split controller starts the silent animation automatically at boot,
+without sensing Sony power or buffer readiness, then returns to Now Playing.
+The last successfully playing station is remembered. Keep the screen
+disconnected while the electrical path remains unverified.
 
 ### Intended experience after verification and implementation
 

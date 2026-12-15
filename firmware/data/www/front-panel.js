@@ -8,9 +8,12 @@ const SonyFrontPanel = (() => {
       this.session = 0;
       this.held = null;
     }
-    async arm(confirmed) {
-      if (!confirmed) throw new Error("Disconnect all Sony signal wires and disable buffers first.");
-      const state = await this.request({virtual_enable:true, outputs_disconnected_confirmed:true});
+    async arm(confirmed, live = false) {
+      if (!confirmed) throw new Error(live ? "Confirm live control first." :
+        "Disconnect all Sony signal wires and disable buffers first.");
+      const state = await this.request(live ?
+        {virtual_enable:true, live_control_confirmed:true} :
+        {virtual_enable:true, outputs_disconnected_confirmed:true});
       this.session = state.virtual_session;
       await this.sleep(240);
     }
@@ -99,7 +102,7 @@ const SonyFrontPanel = (() => {
         "MUSIC", "SPEECH", "LIGHT M", "CLASSICS", "OTHER M", "UNDEFINED"],
       block:["MEMORY", "BLOCK -", "BLOCK +"],
       presets:[...Array.from({length:16}, (_, i) => String(i + 1)), "MHz/CLEAR", "MONO MODE"],
-      link:["DIRECT", "LINK"], fine:["FINE -", "FINE +"]
+      link:["DIRECT", "LNC"], fine:["FINE -", "FINE +"]
     };
     const buttons = [];
     const binding = name => keypad.bindings?.find(item => item.name === name);

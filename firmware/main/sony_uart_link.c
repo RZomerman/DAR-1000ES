@@ -1,4 +1,8 @@
 #include "sony_uart_link.h"
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#include "sony_audio_io.h"
+#include "sony_startup_sound.h"
+#endif
 #include "sony_uart_protocol.h"
 #include "driver/gpio.h"
 #include "hal/uart_ll.h"
@@ -7,22 +11,372 @@
 #include "esp_rom_gpio.h"
 #include "soc/gpio_sig_map.h"
 #include "esp_timer.h"
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#include "esp_random.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#ifdef CONFIG_SONY_UART_AUDIO_NODE
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#include "freertos/semphr.h"
+#include "sony_split_protocol.h"
+#include "sony_audio_meter.h"
+#include "radio.h"
+#include "settings.h"
+#include "wifi.h"
+#include "esp_wifi.h"
+#include "cJSON.h"
+#include "nvs.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#endif
+#if defined(CONFIG_SONY_UART_AUDIO_NODE) || defined(CONFIG_SONY_AUDIO_PLAYER)
 #include "driver/uart.h"
 #include "esp_log.h"
 #endif
 
-#ifndef CONFIG_SONY_UART_AUDIO_NODE
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+static atomic_bool audio_ready;
+static uint32_t audio_last_selection;
+static bool audio_has_selection;
+static unsigned audio_meter_mode;
+static int64_t last_meter_request;
+static atomic_bool presets_changed;
+static portMUX_TYPE preset_link_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t preset_last_reply;
+static sony_split_message_t preset_request;
+static radio_preset_t preset_sent;
+static uint32_t preset_sequence;
+static unsigned preset_cursor = 1;
+static int64_t preset_next_send;
+static SemaphoreHandle_t settings_lock;
+static atomic_bool settings_dirty = true;
+static atomic_bool settings_confirmed;
+static portMUX_TYPE settings_link_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t settings_last_hello;
+static bool settings_have_controller;
+static uint32_t settings_controller_nonce, settings_sequence;
+static sony_split_message_t settings_request;
+static int64_t settings_next_send;
+
+void sony_uart_settings_lock(void) { xSemaphoreTake(settings_lock, portMAX_DELAY); }
+void sony_uart_settings_unlock(void) { xSemaphoreGive(settings_lock); }
+void sony_uart_settings_changed(void) {
+  atomic_store(&settings_confirmed, false);
+  atomic_store(&settings_dirty, true);
+}
+
+bool sony_uart_settings_synced(void) {
+  portENTER_CRITICAL(&settings_link_lock);
+  int64_t last = settings_last_hello;
+  portEXIT_CRITICAL(&settings_link_lock);
+  return atomic_load(&settings_confirmed) && last &&
+         esp_timer_get_time() - last < 15000000;
+}
+
+void sony_uart_controller_hostname(char *out, size_t size) {
+  if (!out || !size) return;
+  char name[65], player[32], prefix[28], controller[32];
+  settings_get_device_name(name, sizeof(name));
+  settings_device_name_to_hostname(name, player, sizeof(player));
+  settings_device_name_to_hostname(name, prefix, sizeof(prefix));
+  snprintf(controller, sizeof(controller), "%s-CRL", prefix);
+  if (!strcasecmp(controller, player)) {
+    size_t len = strlen(prefix);
+    if (len > 1) prefix[len - 1] = 0;
+    while (strlen(prefix) > 1 && prefix[strlen(prefix) - 1] == '-')
+      prefix[strlen(prefix) - 1] = 0;
+    snprintf(controller, sizeof(controller), "%s-CRL", prefix);
+  }
+  strlcpy(out, controller, size);
+}
+
+void sony_uart_presets_changed(void) { atomic_store(&presets_changed, true); }
+
+bool sony_uart_preset_sync_connected(void) {
+  portENTER_CRITICAL(&preset_link_lock);
+  int64_t last = preset_last_reply;
+  portEXIT_CRITICAL(&preset_link_lock);
+  return last && esp_timer_get_time() - last < 5000000;
+}
+
+void sony_uart_audio_ready(void) {
+  atomic_store(&audio_ready, true);
+}
+
+static bool send_split(sony_split_message_t *message) {
+  uint8_t bytes[SONY_SPLIT_FRAME_MAX];
+  size_t size = sony_split_encode(message, bytes, sizeof(bytes));
+  return size && uart_write_bytes(UART_NUM_1, bytes, size) == (int)size;
+}
+
+static void settings_sync_hello(const sony_split_message_t *message) {
+  if (message->length) return;
+  if (!settings_have_controller || settings_controller_nonce != message->sequence) {
+    settings_have_controller = true;
+    settings_controller_nonce = message->sequence;
+    sony_uart_settings_changed();
+  }
+  portENTER_CRITICAL(&settings_link_lock);
+  settings_last_hello = esp_timer_get_time();
+  portEXIT_CRITICAL(&settings_link_lock);
+}
+
+static void settings_sync_tick(int64_t now) {
+  if (!atomic_load(&audio_ready) || !settings_have_controller) return;
+  portENTER_CRITICAL(&settings_link_lock);
+  int64_t last = settings_last_hello;
+  portEXIT_CRITICAL(&settings_link_lock);
+  if (!last || now - last >= 15000000) {
+    if (settings_request.type) {
+      memset(&settings_request, 0, sizeof(settings_request));
+      atomic_store(&settings_dirty, true);
+    }
+    return;
+  }
+  if (atomic_load(&settings_dirty) && now < settings_next_send) return;
+  if (atomic_exchange(&settings_dirty, false)) {
+    memset(&settings_request, 0, sizeof(settings_request));
+    settings_next_send = 0;
+    sony_split_settings_t settings = {0};
+    sony_uart_settings_lock();
+    sony_uart_controller_hostname(settings.hostname, sizeof(settings.hostname));
+    esp_err_t err = settings_get_wifi_ssid(settings.ssid, sizeof(settings.ssid));
+    if (err == ESP_OK && settings.ssid[0]) {
+      settings.has_wifi = true;
+      err = settings_get_wifi_password(settings.password, sizeof(settings.password));
+    } else if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_NVS_NOT_FOUND) {
+      err = ESP_OK;
+      settings.ssid[0] = 0;
+    }
+    sony_uart_settings_unlock();
+    if (err == ESP_OK) {
+      settings_request.type = SONY_SPLIT_SETTINGS_SET;
+      settings_request.sequence = ++settings_sequence;
+      settings_request.length = sony_split_settings_encode(
+          settings_request.payload, sizeof(settings_request.payload), &settings);
+    }
+    memset(&settings, 0, sizeof(settings));
+    if (err != ESP_OK || !settings_request.length) {
+      memset(&settings_request, 0, sizeof(settings_request));
+      atomic_store(&settings_dirty, true);
+      settings_next_send = now + 2000000;
+      return;
+    }
+  }
+  if (settings_request.type && now >= settings_next_send) {
+    send_split(&settings_request);
+    settings_next_send = now + 2000000;
+  }
+}
+
+static void settings_sync_ack(const sony_split_message_t *message) {
+  if (settings_request.type != SONY_SPLIT_SETTINGS_SET ||
+      message->sequence != settings_request.sequence || message->length != 1 ||
+      message->payload[0] || atomic_load(&settings_dirty)) return;
+  memset(&settings_request, 0, sizeof(settings_request));
+  atomic_store(&settings_confirmed, true);
+}
+
+static void preset_sync_tick(int64_t now) {
+  if (!atomic_load(&audio_ready)) return;
+  if (atomic_exchange(&presets_changed, false)) {
+    preset_request.type = 0;
+    preset_next_send = 0;
+  }
+  if (now < preset_next_send) return;
+  if (!preset_request.type) {
+    unsigned number = preset_cursor;
+    bool pending = false;
+    radio_preset_t preset;
+    for (unsigned i = 0; i < 16; ++i) {
+      unsigned candidate = (preset_cursor + i - 1) % 16 + 1;
+      if (radio_preset_read(candidate, &preset, &pending) != ESP_OK) return;
+      if (pending) {
+        number = candidate;
+        break;
+      }
+    }
+    memset(&preset_request, 0, sizeof(preset_request));
+    preset_request.sequence = ++preset_sequence;
+    if (pending) {
+      preset_sent = preset;
+      preset_request.type = SONY_SPLIT_PRESET_SET;
+      preset_request.length = sony_split_preset_encode(
+          preset_request.payload, sizeof(preset_request.payload), number,
+          preset.name, preset.url);
+      if (!preset_request.length) {
+        preset_request.type = 0;
+        return;
+      }
+    } else {
+      preset_request.type = SONY_SPLIT_PRESET_GET;
+      preset_request.length = 1;
+      preset_request.payload[0] = number;
+    }
+  }
+  send_split(&preset_request);
+  preset_next_send = now + 1000000;
+}
+
+static void preset_sync_receive(sony_split_message_t *message) {
+  if (!preset_request.type || message->sequence != preset_request.sequence) return;
+  unsigned expected = preset_request.payload[0];
+  if (preset_request.type == SONY_SPLIT_PRESET_GET &&
+      message->type == SONY_SPLIT_PRESET_VALUE) {
+    unsigned number;
+    radio_preset_t preset;
+    if (!sony_split_preset_decode(message->payload, message->length, &number,
+                                  preset.name, sizeof(preset.name),
+                                  preset.url, sizeof(preset.url)) || number != expected) return;
+    esp_err_t err = radio_preset_write(number, &preset, false);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return;
+  } else if (preset_request.type == SONY_SPLIT_PRESET_SET &&
+             message->type == SONY_SPLIT_PRESET_ACK &&
+             message->length == 2 && message->payload[0] == expected &&
+             message->payload[1] == 0) {
+    esp_err_t err = radio_preset_ack(expected, &preset_sent);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return;
+  } else {
+    return;
+  }
+  portENTER_CRITICAL(&preset_link_lock);
+  preset_last_reply = esp_timer_get_time();
+  portEXIT_CRITICAL(&preset_link_lock);
+  preset_cursor = expected % 16 + 1;
+  preset_request.type = 0;
+  preset_next_send = esp_timer_get_time() + 1000000;
+}
+
+static void audio_receive_selection(sony_split_message_t *message) {
+  if (!atomic_load(&audio_ready) || !message->length ||
+      memchr(message->payload, 0, message->length))
+    return;
+  char text[SONY_SPLIT_MAX_PAYLOAD + 1];
+  memcpy(text, message->payload, message->length);
+  text[message->length] = 0;
+  cJSON *root = cJSON_Parse(text);
+  const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "name");
+  const cJSON *url = cJSON_GetObjectItemCaseSensitive(root, "url");
+  const cJSON *standby = cJSON_GetObjectItemCaseSensitive(root, "standby");
+  esp_err_t result = ESP_ERR_INVALID_ARG;
+  if (cJSON_IsTrue(standby)) {
+    if (!audio_has_selection || message->sequence != audio_last_selection)
+      radio_audio_set_standby(true);
+    audio_last_selection = message->sequence;
+    audio_has_selection = true;
+    result = ESP_OK;
+  } else if (cJSON_IsString(name) && cJSON_IsString(url)) {
+    if (audio_has_selection && message->sequence == audio_last_selection)
+      result = ESP_OK;
+    else {
+      result = radio_select_url(name->valuestring, url->valuestring);
+      if (result == ESP_OK) {
+        radio_audio_set_standby(false);
+        audio_meter_mode = 0;
+        sony_audio_meter_mode(0);
+        audio_last_selection = message->sequence;
+        audio_has_selection = true;
+      }
+    }
+  }
+  cJSON_Delete(root);
+  sony_split_message_t ack = {.type = SONY_SPLIT_ACK,
+                              .sequence = message->sequence,
+                              .length = 1};
+  ack.payload[0] = result == ESP_OK ? 0 : 1;
+  send_split(&ack);
+}
+
+static void audio_send_status(void) {
+  radio_audio_snapshot_t state;
+  radio_audio_snapshot(&state);
+  cJSON *root = cJSON_CreateObject();
+  if (!root) return;
+  cJSON_AddStringToObject(root, "station", state.station);
+  cJSON_AddStringToObject(root, "title", state.title);
+  cJSON_AddStringToObject(root, "artist", state.artist);
+  cJSON_AddStringToObject(root, "album", state.album);
+  cJSON_AddStringToObject(root, "genre", state.genre);
+  cJSON_AddStringToObject(root, "bitrate", state.bitrate);
+  cJSON_AddStringToObject(root, "codec", state.codec);
+  cJSON_AddStringToObject(root, "error", state.error);
+  cJSON_AddStringToObject(root, "url", state.url);
+  cJSON_AddNumberToObject(root, "generation", state.generation);
+  cJSON_AddNumberToObject(root, "rate", state.sample_rate);
+  cJSON_AddNumberToObject(root, "channels", state.channels);
+  cJSON_AddBoolToObject(root, "airplay", state.airplay);
+  cJSON_AddBoolToObject(root, "playing", state.playing);
+  cJSON_AddBoolToObject(root, "standby", radio_audio_in_standby());
+  cJSON_AddBoolToObject(root, "filter_ready", sony_audio_io_filter_ready());
+  cJSON_AddBoolToObject(root, "startup_ready", sony_startup_sound_ready());
+  bool wifi_connected = wifi_is_connected();
+  cJSON_AddBoolToObject(root, "wifi_connected", wifi_connected);
+  if (wifi_connected) {
+    char ip[16] = {0};
+    wifi_ap_record_t ap = {0};
+    if (wifi_get_ip_str(ip, sizeof(ip)) == ESP_OK && strcmp(ip, "0.0.0.0"))
+      cJSON_AddStringToObject(root, "wifi_ip", ip);
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+      char ssid[33];
+      memcpy(ssid, ap.ssid, 32);
+      ssid[32] = 0;
+      for (unsigned i = 0; ssid[i]; ++i)
+        if ((unsigned char)ssid[i] < 32 || (unsigned char)ssid[i] >= 127)
+          ssid[i] = '?';
+      cJSON_AddStringToObject(root, "wifi_ssid", ssid);
+      cJSON_AddNumberToObject(root, "wifi_rssi", ap.rssi);
+    }
+  }
+  char *json = cJSON_PrintUnformatted(root);
+  const char *optional[] = {"album", "artist", "title", "genre", "error", "codec", "bitrate"};
+  for (unsigned i = 0; json && strlen(json) > SONY_SPLIT_MAX_PAYLOAD &&
+                       i < sizeof(optional) / sizeof(optional[0]); ++i) {
+    free(json);
+    cJSON_DeleteItemFromObjectCaseSensitive(root, optional[i]);
+    json = cJSON_PrintUnformatted(root);
+  }
+  cJSON_Delete(root);
+  if (!json) return;
+  size_t length = strlen(json);
+  if (length <= SONY_SPLIT_MAX_PAYLOAD) {
+    sony_split_message_t status = {.type = SONY_SPLIT_STATUS,
+                                   .sequence = audio_last_selection,
+                                   .length = (uint16_t)length};
+    memcpy(status.payload, json, length);
+    send_split(&status);
+  }
+  free(json);
+}
+
+static void audio_send_meters(void) {
+  sony_audio_meter_snapshot_t meter;
+  sony_audio_meter_snapshot(&meter);
+  sony_split_message_t message = {.type = SONY_SPLIT_METERS,
+                                  .sequence = audio_last_selection,
+                                  .length = 46};
+  memcpy(message.payload, meter.levels, 22);
+  const uint32_t values[] = {meter.rms[0], meter.rms[1], meter.peak[0],
+                             meter.peak[1], meter.held[0], meter.held[1]};
+  for (unsigned i = 0; i < 6; ++i)
+    for (unsigned j = 0; j < 4; ++j)
+      message.payload[22 + i * 4 + j] = (uint8_t)(values[i] >> (j * 8));
+  send_split(&message);
+}
+#endif
+
+#if !defined(CONFIG_SONY_UART_AUDIO_NODE) && !defined(CONFIG_SONY_AUDIO_PLAYER)
 #include "cJSON.h"
 #include <stdlib.h>
 #include <string.h>
 #endif
 
-#ifndef CONFIG_SONY_UART_AUDIO_NODE
+#if !defined(CONFIG_SONY_UART_AUDIO_NODE) && !defined(CONFIG_SONY_AUDIO_PLAYER)
 static uart_dev_t *const link_hw = UART_LL_GET_HW(UART_NUM_1);
 #endif
+#ifndef CONFIG_SONY_AUDIO_PLAYER
 static const unsigned map_pins[] = {6, 4, 7, 15};
 
 static bool valid_map_pin(unsigned pin) {
@@ -31,11 +385,13 @@ static bool valid_map_pin(unsigned pin) {
       return true;
   return false;
 }
+#endif
 
+#ifndef CONFIG_SONY_AUDIO_PLAYER
 static bool send_message(sony_uart_message_t message) {
   uint8_t frame[SONY_UART_FRAME_SIZE];
   sony_uart_encode(&message, frame);
-#ifdef CONFIG_SONY_UART_AUDIO_NODE
+#if defined(CONFIG_SONY_UART_AUDIO_NODE) || defined(CONFIG_SONY_AUDIO_PLAYER)
   return uart_write_bytes(UART_NUM_1, frame, sizeof(frame)) == sizeof(frame);
 #else
   if (uart_ll_get_txfifo_len(link_hw) < sizeof(frame))
@@ -44,6 +400,7 @@ static bool send_message(sony_uart_message_t message) {
   return true;
 #endif
 }
+#endif
 
 #ifdef CONFIG_SONY_UART_AUDIO_NODE
 static void map_pin(unsigned pin) {
@@ -58,7 +415,7 @@ static void map_pin(unsigned pin) {
   }
   gpio_set_level(GPIO_NUM_5, 1);
 }
-#else
+#elif !defined(CONFIG_SONY_AUDIO_PLAYER)
 static portMUX_TYPE state_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t sent, replies, timeouts, bad_frames, last_map_pin;
 static uint32_t requested_pin;
@@ -68,14 +425,22 @@ static int64_t last_reply_us;
 
 static void link_task(void *unused) {
   (void)unused;
+#ifndef CONFIG_SONY_AUDIO_PLAYER
   sony_uart_parser_t parser = {0};
-#ifndef CONFIG_SONY_UART_AUDIO_NODE
+#endif
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  sony_split_parser_t split_parser = {0};
+  int64_t next_status = 0;
+  int64_t next_meter = 0;
+  int64_t split_last_byte = 0;
+#endif
+#if !defined(CONFIG_SONY_UART_AUDIO_NODE) && !defined(CONFIG_SONY_AUDIO_PLAYER)
   uint32_t sequence = 0;
   sony_uart_message_t pending = {0};
   int64_t next_send = 0, deadline = 0;
 #endif
   for (;;) {
-#ifndef CONFIG_SONY_UART_AUDIO_NODE
+#if !defined(CONFIG_SONY_UART_AUDIO_NODE) && !defined(CONFIG_SONY_AUDIO_PLAYER)
     int64_t now = esp_timer_get_time();
     if (pending.type && now >= deadline) {
       portENTER_CRITICAL(&state_lock);
@@ -103,7 +468,7 @@ static void link_task(void *unused) {
     }
 #endif
     uint8_t bytes[64];
-#ifdef CONFIG_SONY_UART_AUDIO_NODE
+#if defined(CONFIG_SONY_UART_AUDIO_NODE) || defined(CONFIG_SONY_AUDIO_PLAYER)
     int count = uart_read_bytes(UART_NUM_1, bytes, sizeof(bytes), pdMS_TO_TICKS(20));
 #else
     unsigned count = uart_ll_get_rxfifo_len(link_hw);
@@ -111,7 +476,55 @@ static void link_task(void *unused) {
       count = sizeof(bytes);
     uart_ll_read_rxfifo(link_hw, bytes, count);
 #endif
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    int64_t received_at = esp_timer_get_time();
+    if (split_parser.used && split_last_byte && received_at - split_last_byte > 500000) {
+      split_parser.used = 0;
+      ++split_parser.bad_frames;
+    }
+    if (count > 0) split_last_byte = received_at;
+#endif
     for (int i = 0; i < count; ++i) {
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+      sony_split_message_t split;
+      if (sony_split_feed(&split_parser, bytes[i], &split)) {
+        if (split.type == SONY_SPLIT_SETTINGS_HELLO) {
+          settings_sync_hello(&split);
+        } else if (split.type == SONY_SPLIT_SETTINGS_ACK) {
+          settings_sync_ack(&split);
+        } else if (split.type == SONY_SPLIT_PRESET_VALUE || split.type == SONY_SPLIT_PRESET_ACK) {
+          preset_sync_receive(&split);
+        } else if (split.type == SONY_SPLIT_SELECT) {
+          audio_receive_selection(&split);
+        } else if (split.type == SONY_SPLIT_STARTUP_PREPARE && !split.length &&
+                   !radio_audio_in_standby()) {
+          sony_startup_sound_prepare(split.sequence, received_at);
+          if (sony_startup_sound_ready()) {
+            sony_split_message_t reply = {.type = SONY_SPLIT_STARTUP_READY,
+                                          .sequence = split.sequence};
+            send_split(&reply);
+          }
+        } else if (split.type == SONY_SPLIT_STARTUP_START && split.length == 2 &&
+                   !radio_audio_in_standby()) {
+          unsigned lead_ms = split.payload[0] | (unsigned)split.payload[1] << 8;
+          if (lead_ms <= 1000 &&
+              sony_startup_sound_start(split.sequence,
+                                       received_at + (int64_t)lead_ms * 1000)) {
+            sony_split_message_t reply = {.type = SONY_SPLIT_STARTUP_STARTED,
+                                          .sequence = split.sequence};
+            send_split(&reply);
+          }
+        } else if (split.type == SONY_SPLIT_STARTUP_CANCEL && !split.length) {
+          sony_startup_sound_cancel(split.sequence);
+        } else if (split.type == SONY_SPLIT_METER_MODE && audio_has_selection &&
+                   split.sequence == audio_last_selection && split.length == 1 &&
+                   split.payload[0] <= 2 && atomic_load(&audio_ready)) {
+          audio_meter_mode = split.payload[0];
+          last_meter_request = esp_timer_get_time();
+          sony_audio_meter_mode(audio_meter_mode);
+        }
+      }
+#else
       sony_uart_message_t message;
       if (!sony_uart_feed(&parser, bytes[i], &message))
         continue;
@@ -141,8 +554,26 @@ static void link_task(void *unused) {
         pending.type = 0;
       }
 #endif
+#endif
     }
-#ifndef CONFIG_SONY_UART_AUDIO_NODE
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    int64_t now = esp_timer_get_time();
+    settings_sync_tick(now);
+    preset_sync_tick(now);
+    if (atomic_load(&audio_ready) && now >= next_status) {
+      audio_send_status();
+      next_status = now + 1000000;
+    }
+    if (audio_meter_mode && now - last_meter_request > 3000000) {
+      audio_meter_mode = 0;
+      sony_audio_meter_mode(0);
+    }
+    if (audio_meter_mode && now >= next_meter) {
+      audio_send_meters();
+      next_meter = now + 100000;
+    }
+#endif
+#if !defined(CONFIG_SONY_UART_AUDIO_NODE) && !defined(CONFIG_SONY_AUDIO_PLAYER)
     portENTER_CRITICAL(&state_lock);
     bad_frames = parser.bad_frames;
     portEXIT_CRITICAL(&state_lock);
@@ -152,22 +583,50 @@ static void link_task(void *unused) {
 }
 
 esp_err_t sony_uart_link_init(void) {
-#ifdef CONFIG_SONY_UART_AUDIO_NODE
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  preset_sequence = esp_random();
+  settings_sequence = esp_random();
+  settings_lock = xSemaphoreCreateMutex();
+  if (!settings_lock) return ESP_ERR_NO_MEM;
+  esp_err_t err = sony_audio_io_init();
+  if (err != ESP_OK) return err;
+  uart_config_t config = {
+      .baud_rate = 115200, .data_bits = UART_DATA_8_BITS,
+      .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
+      .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_XTAL};
+  err = uart_param_config(UART_NUM_1, &config);
+  if (err == ESP_OK)
+    err = uart_set_pin(UART_NUM_1, 43, 44, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+  if (err == ESP_OK)
+    err = uart_driver_install(UART_NUM_1, 2048, 0, 0, NULL, 0);
+  if (err != ESP_OK) return err;
+#elif defined(CONFIG_SONY_UART_AUDIO_NODE)
   ESP_LOGI("sony_audio_bench", "Disabling chip4 outputs");
-  gpio_set_level(GPIO_NUM_5, 1);
-  gpio_config_t oe = {.pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT};
-  esp_err_t err = gpio_config(&oe);
+  esp_err_t err = gpio_set_level(GPIO_NUM_5, 1);
   if (err != ESP_OK)
     return err;
-  gpio_set_level(GPIO_NUM_5, 1);
+  gpio_config_t oe = {.pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT};
+  err = gpio_config(&oe);
+  if (err != ESP_OK)
+    return err;
+  err = gpio_set_level(GPIO_NUM_5, 1);
+  if (err != ESP_OK)
+    return err;
   gpio_config_t signals = {.mode = GPIO_MODE_OUTPUT};
   for (unsigned i = 0; i < 4; ++i) {
     signals.pin_bit_mask |= 1ULL << map_pins[i];
-    gpio_set_level(map_pins[i], 0);
+    err = gpio_set_level(map_pins[i], 0);
+    if (err != ESP_OK)
+      return err;
   }
   err = gpio_config(&signals);
   if (err != ESP_OK)
     return err;
+  for (unsigned i = 0; i < 4; ++i) {
+    err = gpio_set_level(map_pins[i], 0);
+    if (err != ESP_OK)
+      return err;
+  }
   ESP_LOGI("sony_audio_bench", "Chip4 initialized; configuring UART1");
   uart_config_t config = {
       .baud_rate = 115200, .data_bits = UART_DATA_8_BITS,
@@ -212,11 +671,16 @@ esp_err_t sony_uart_link_init(void) {
   esp_rom_gpio_connect_out_signal(43, U1TXD_OUT_IDX, false, false);
   esp_rom_gpio_connect_in_signal(44, U1RXD_IN_IDX, false);
 #endif
-  return xTaskCreatePinnedToCore(link_task, "sony_uart", 4096, NULL, 2, NULL, 0)
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  const unsigned task_stack = 16384;
+#else
+  const unsigned task_stack = 4096;
+#endif
+  return xTaskCreatePinnedToCore(link_task, "sony_uart", task_stack, NULL, 2, NULL, 0)
       == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-#ifndef CONFIG_SONY_UART_AUDIO_NODE
+#if !defined(CONFIG_SONY_UART_AUDIO_NODE) && !defined(CONFIG_SONY_AUDIO_PLAYER)
 static esp_err_t status_handler(httpd_req_t *req) {
   portENTER_CRITICAL(&state_lock);
   uint32_t tx = sent, rx = replies, lost = timeouts, bad = bad_frames;

@@ -1,5 +1,10 @@
 # ESP-Streamer Core
 
+> **Historical standalone guide:** The DAR-1000ES split implementation and
+> current wiring are documented in the [project README](../README.md) and
+> [split architecture](../15-split-setup-architecture.md). Older standalone
+> version and installation claims below are retained for reference.
+
 [Project overview](../README.md) |
 [Optional Home Assistant integration](../docs/HOME-ASSISTANT.md)
 

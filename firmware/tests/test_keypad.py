@@ -7,9 +7,256 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class KeypadConfigurationTests(unittest.TestCase):
+    def test_stuck_bus_recovery_and_saved_scan_restore(self):
+        source = (ROOT / "main/sony_keypad.c").read_text()
+        bus = source[source.index("static esp_err_t bus_start(void)"):
+                     source.index("static void bus_stop(void)")]
+        restore = source[source.index("static esp_err_t restore_scan(void)"):
+                         source.index("static void keypad_task(")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+typedef int esp_err_t;
+enum { ESP_OK, ESP_ERR_INVALID_STATE, ESP_ERR_TIMEOUT, KEYPAD_SDA, KEYPAD_SCL };
+static bool scanning, restore_on_boot, virtual_enabled;
+static int sda = 1, release_after, clocks, configured, clock_error;
+static void bus_delay(void) {}
+static void gpio_set_level(int pin, int value) { (void)pin; (void)value; }
+static int gpio_get_level(int pin) { assert(pin == KEYPAD_SDA); return sda; }
+static int clock_high(void) {
+    ++clocks;
+    if (release_after && clocks >= release_after) sda = 1;
+    return clock_error;
+}
+static int configure_scan(unsigned rows, unsigned columns) {
+    assert(rows == 6 && columns == 9); ++configured; scanning = true;
+    return ESP_OK;
+}
+""" + bus + restore + r"""
+int main(void) {
+    assert(bus_start() == ESP_OK && clocks == 1);
+    sda = 0; clocks = 0; release_after = 4;
+    assert(bus_start() == ESP_OK && clocks == 5);
+    sda = 0; clocks = 0; release_after = 0;
+    assert(bus_start() == ESP_ERR_INVALID_STATE && clocks == 11);
+    clock_error = ESP_ERR_TIMEOUT;
+    assert(bus_start() == ESP_ERR_TIMEOUT);
+    assert(restore_scan() == ESP_OK && configured == 0);
+    restore_on_boot = true; virtual_enabled = true;
+    assert(restore_scan() == ESP_OK && configured == 0);
+    virtual_enabled = false;
+    assert(restore_scan() == ESP_OK && configured == 1 && scanning);
+    assert(restore_scan() == ESP_OK && configured == 1);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "recovery.c"
+            path.write_text(harness)
+            binary = Path(temp) / "recovery"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_split_controller_observed_matrix_and_actions(self):
+        source = (ROOT / "main/sony_keypad.c").read_text()
+        decoder = source[source.index("#ifdef CONFIG_SONY_SPLIT_CONTROLLER\n/* The production matrix"):
+                         source.index("static void bus_delay(void)")]
+        harness = r"""
+#define CONFIG_SONY_SPLIT_CONTROLLER 1
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+""" + decoder + r"""
+static unsigned code_for(const char *name) {
+    for (unsigned i = 0; i < sizeof(key_bindings) / sizeof(key_bindings[0]); ++i)
+        if (!strcmp(key_bindings[i].name, name)) return key_bindings[i].code;
+    return 0;
+}
+static int press(unsigned code) {
+    display_button_reset(&display_button, 0);
+    assert(display_button_poll(&display_button, 200) == -1);
+    display_button_event(&display_button, code | 0x80, 300);
+    assert(display_button_poll(&display_button, 360) == -1);
+    display_button_event(&display_button, code, 500);
+    return display_button_poll(&display_button, 560);
+}
+int main(void) {
+    (void)virtual_button;
+    assert(code_for("DISPLAY MODE") == 21 && press(21) == 0);
+    assert(code_for("CHECK") == 54 && press(54) == BUTTON_CHECK_ACTION);
+    assert(code_for("1") == 34 && press(34) == BUTTON_MENU_ACTION + 5);
+    assert(code_for("5") == 38 && press(38) == BUTTON_MENU_ACTION + 1);
+    assert(code_for("8") == 35 && press(35) == BUTTON_MENU_ACTION + 9);
+    assert(code_for("9") == 44 && press(44) == BUTTON_MENU_ACTION + 15);
+    assert(code_for("MEMORY") == 28 && press(28) == BUTTON_MENU_ACTION + 51);
+    assert(code_for("NEWS") == 4 && press(4) == BUTTON_MENU_ACTION + 35);
+    assert(code_for("VARIED") == 14 && press(14) == BUTTON_MENU_ACTION + 45);
+    assert(code_for("DIRECT") == 53 && press(53) == BUTTON_MENU_ACTION + 26);
+    assert(code_for("LNC") == 52 && press(52) == BUTTON_MENU_ACTION + 27);
+    assert(code_for("FINE -") == 56 && code_for("FINE +") == 57);
+    assert(press(code_for("MONO MODE")) == -1);
+    display_button_reset(&display_button, 0);
+    assert(display_button_poll(&display_button, 200) == -1);
+    display_button_event(&display_button, 53 | 0x80, 300);
+    assert(display_button_poll(&display_button, 360) == -1);
+    assert(display_button_poll(&display_button, 1300) == BUTTON_MENU_HELD + 26);
+    display_button_event(&display_button, 53, 1400);
+    assert(display_button_poll(&display_button, 1460) == -1);
+    for (unsigned i = 0; i < sizeof(key_bindings) / sizeof(key_bindings[0]); ++i)
+        for (unsigned j = i + 1; j < sizeof(key_bindings) / sizeof(key_bindings[0]); ++j)
+            assert(key_bindings[i].code != key_bindings[j].code);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "split-keys.c"
+            path.write_text(harness)
+            binary = Path(temp) / "split-keys"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_virtual_display_actions_use_preview_without_resetting_manual_outputs(self):
+        source = (ROOT / "main/sony_keypad.c").read_text()
+        decoder = source[source.index("#ifdef CONFIG_SONY_SPLIT_CONTROLLER\n/* The production matrix"):
+                         source.index("static void bus_delay(void)")]
+        dispatch = source[source.index("static void record_key("):
+                          source.index("static esp_err_t disable_scan(void)")]
+        harness = r"""
+#define CONFIG_SONY_SPLIT_CONTROLLER 1
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+enum { EVENT_CAPACITY = 32 };
+typedef struct { uint32_t sequence; uint8_t raw; int64_t time_ms; bool virtual_input; } key_event_t;
+static key_event_t events[EVENT_CAPACITY];
+static uint32_t sequence;
+static bool virtual_enabled, preview_active;
+static int64_t virtual_seen_ms;
+static int virtual_check, virtual_display, physical_check, physical_display, stops, checks, cancels;
+static int sony_screen_virtual_check(void) { ++virtual_check; return 0; }
+static int sony_screen_virtual_display_button(bool hold) { (void)hold; ++virtual_display; return 0; }
+static int sony_screen_start_from_check(void) { ++physical_check; return 0; }
+static int sony_screen_display_button_press(bool hold) { (void)hold; ++physical_display; return 0; }
+static int radio_select_preset(unsigned n) { (void)n; return 0; }
+static bool sony_screen_is_preview(void) { return preview_active; }
+static bool sony_screen_is_running(void) { return preview_active; }
+static bool sony_uart_standby_requested(void) { return false; }
+static void sony_screen_stop(void) { ++stops; }
+static void sony_controller_menu_key(unsigned code, bool held) { (void)code; (void)held; }
+static void sony_controller_check_start(void) { ++checks; }
+static void sony_controller_check_cancel(void) { ++cancels; }
+""" + decoder + dispatch + r"""
+int main(void) {
+    virtual_enabled = true;
+    dispatch_button(BUTTON_CHECK_ACTION, true); dispatch_button(0, true); dispatch_button(1, true);
+    assert(virtual_check == 1 && virtual_display == 2 && checks == 1 && cancels == 2);
+    assert(!physical_check && !physical_display);
+    virtual_seen_ms = 0; preview_active = false;
+    record_key(0xba, 1, true, true);
+    poll_virtual(7000);
+    assert(!virtual_enabled && !stops);
+    virtual_enabled = true; preview_active = true; virtual_seen_ms = 0;
+    poll_virtual(7000);
+    assert(!virtual_enabled && stops == 1);
+    dispatch_button(BUTTON_CHECK_ACTION, false); dispatch_button(0, false);
+    assert(physical_check == 0 && physical_display == 1 && checks == 2);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "virtual-preview.c"
+            path.write_text(harness)
+            binary = Path(temp) / "virtual-preview"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_production_and_legacy_bus_configuration(self):
+        source = (ROOT / "main/sony_keypad.c").read_text()
+        pins = source[source.index("enum {\n  KEYPAD_ADDR"):
+                      source.index("typedef struct {")]
+        init = source[source.index("esp_err_t sony_keypad_init(void)"):
+                      source.index("static esp_err_t status_handler(")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#define ESP_OK 0
+#define ESP_ERR_NO_MEM 1
+#define NVS_READONLY 0
+#define pdPASS 1
+typedef int esp_err_t;
+typedef int nvs_handle_t;
+typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en; } gpio_config_t;
+enum { GPIO_MODE_INPUT, GPIO_MODE_INPUT_OUTPUT_OD, GPIO_PULLUP_DISABLE, GPIO_PULLDOWN_DISABLE };
+static void *lock;
+static bool restore_on_boot;
+static int levels[49], modes[49], touched[49];
+static void *xSemaphoreCreateMutex(void) { return (void *)1; }
+static esp_err_t gpio_set_level(int pin, int value) {
+    assert(value == 1);
+    levels[pin] = value;
+    return ESP_OK;
+}
+static esp_err_t gpio_config(const gpio_config_t *cfg) {
+    assert(cfg->pull_up_en == GPIO_PULLUP_DISABLE && cfg->pull_down_en == GPIO_PULLDOWN_DISABLE);
+    for (int i = 0; i < 49; ++i) if (cfg->pin_bit_mask & (1ULL << i)) {
+        modes[i] = cfg->mode; touched[i] = 1;
+    }
+    return ESP_OK;
+}
+static esp_err_t nvs_open(const char *n, int m, nvs_handle_t *h) {
+    (void)n; (void)m; (void)h; return -1;
+}
+static esp_err_t nvs_get_u8(nvs_handle_t h, const char *k, uint8_t *v) {
+    (void)h; (void)k; (void)v; return -1;
+}
+static void nvs_close(nvs_handle_t h) { (void)h; }
+static esp_err_t disable_scan(void) { return -1; }
+static esp_err_t configure_scan(int r, int c) { (void)r; (void)c; return ESP_OK; }
+static void keypad_task(void *p) { (void)p; }
+static int xTaskCreatePinnedToCore(void (*f)(void *), const char *n, int s,
+    void *p, int pri, void *h, int core) {
+    (void)f; (void)n; (void)s; (void)p; (void)pri; (void)h; (void)core; return pdPASS;
+}
+""" + pins + init + r"""
+int main(void) {
+    assert(sony_keypad_init() == ESP_OK);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    assert(KEYPAD_SDA == 42 && KEYPAD_SCL == 41);
+    assert(touched[1] && levels[1] && modes[1] == GPIO_MODE_INPUT_OUTPUT_OD);
+    assert(touched[2] && modes[2] == GPIO_MODE_INPUT);
+    assert(!touched[9] && !touched[10]);
+#else
+    assert(KEYPAD_SDA == 10 && KEYPAD_SCL == 9);
+    assert(!touched[1] && !touched[2]);
+#endif
+    assert(touched[KEYPAD_SDA] && touched[KEYPAD_SCL]);
+    assert(levels[KEYPAD_SDA] && levels[KEYPAD_SCL]);
+    assert(modes[KEYPAD_SDA] == GPIO_MODE_INPUT_OUTPUT_OD);
+    assert(modes[KEYPAD_SCL] == GPIO_MODE_INPUT_OUTPUT_OD);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "keypad-pins.c"
+            path.write_text(harness)
+            for production in (False, True):
+                binary = Path(temp) / ("production" if production else "bench")
+                command = ["cc", "-Wall", "-Wextra", "-Werror"]
+                if production:
+                    command.append("-DCONFIG_SONY_SPLIT_CONTROLLER")
+                subprocess.run(command + [str(path), "-o", str(binary)], check=True)
+                subprocess.run([str(binary)], check=True)
+
     def test_virtual_and_physical_events_share_actions_and_lost_lease_cancels(self):
         source = (ROOT / "main/sony_keypad.c").read_text()
-        decoder = source[source.index("enum { DISPLAY_KEY_CODE"):
+        decoder = source[source.index("#ifdef CONFIG_SONY_SPLIT_CONTROLLER\n/* The production matrix"):
                          source.index("static void bus_delay(void)")]
         dispatch = source[source.index("static void record_key("):
                           source.index("static esp_err_t disable_scan(void)")]
@@ -39,7 +286,7 @@ static void sony_screen_stop(void) { ++stops; }
 """ + decoder + dispatch + r"""
 static void tick(bool virtual_input, int64_t now) {
     if (virtual_input) poll_virtual(now);
-    else dispatch_button(display_button_poll(&display_button, now));
+    else dispatch_button(display_button_poll(&display_button, now), false);
 }
 int main(void) {
     for (unsigned source = 0; source < 2; ++source) {
@@ -91,7 +338,7 @@ int main(void) {
     def test_matrix_selection_and_failure_cleanup(self):
         source = (ROOT / "main/sony_keypad.c").read_text()
         functions = source[source.index("static esp_err_t disable_scan(void)"):
-                           source.index("static void keypad_task(")]
+                           source.index("static esp_err_t restore_scan(void)")]
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -148,7 +395,7 @@ int main(void) {
 
     def test_display_button_debounce_and_ghost_suppression(self):
         source = (ROOT / "main/sony_keypad.c").read_text()
-        functions = source[source.index("enum { DISPLAY_KEY_CODE"):
+        functions = source[source.index("#ifdef CONFIG_SONY_SPLIT_CONTROLLER\n/* The production matrix"):
                            source.index("static void bus_delay(void)")]
         harness = r"""
 #include <assert.h>

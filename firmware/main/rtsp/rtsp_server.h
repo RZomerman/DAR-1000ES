@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 /**
@@ -13,6 +14,15 @@ esp_err_t rtsp_server_start(void);
  * Stop the RTSP server
  */
 void rtsp_server_stop(void);
+
+/**
+ * End the current sender session while leaving the AirPlay listener running.
+ * Returns false if there is no session to disconnect.
+ */
+bool rtsp_server_disconnect_client(void);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+void rtsp_server_set_standby(bool enabled);
+#endif
 
 /**
  * Set volume from AirPlay (in dB, range -144 to 0)

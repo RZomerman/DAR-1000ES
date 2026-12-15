@@ -63,6 +63,23 @@ static uint64_t lookup(uint32_t cp, uint32_t accent, bool unsupported) {
   return replacement;
 }
 
+void sony_search_frame(int64_t elapsed_us, uint64_t words[26]) {
+  static const char label[] = "Loading...";
+  unsigned dots = (unsigned)((elapsed_us < 0 ? 0 : elapsed_us) / 1000000 % 4);
+  for (unsigned slot = 1; slot <= 22; ++slot)
+    words[slot] = 0;
+  for (unsigned i = 0; i < 7 + dots; ++i)
+    words[16 - i] = lookup((uint32_t)label[i], 0, false);
+}
+
+void sony_wifi_connecting_frame(uint64_t words[26]) {
+  static const char label[] = "Wifi connecting ...";
+  for (unsigned slot = 1; slot <= 22; ++slot)
+    words[slot] = 0;
+  for (unsigned i = 0; i < sizeof(label) - 1; ++i)
+    words[20 - i] = lookup((uint32_t)label[i], 0, false);
+}
+
 bool sony_text_parse(sony_text_t *text, const char *utf8, int64_t now_us) {
   if (!text || !utf8 || strlen(utf8) > SONY_TEXT_BYTES)
     return false;

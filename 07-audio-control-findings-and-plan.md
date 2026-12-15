@@ -1,8 +1,9 @@
 # Audio control findings and next-step plan
 
-Bench session: 2026-11-04. **This chapter's evidence is passive; it does not
-establish ESP-driven audio or a confirmed attenuation response.** Its wiring
-and analyser descriptions are dated snapshots, not the current display setup.
+The initial 2026-11-04 control captures were passive. Later ESP-driven tests
+established a working 32 kHz analogue audio path and a relative attenuation
+response; command semantics and full electrical limits remain unverified.
+The initial wiring and analyser descriptions are historical snapshots.
 
 ## Scope and constraints
 
@@ -137,6 +138,143 @@ incorrect/incomplete net identification or another interface behavior remains
 possible. **No DSR may explain unchanged audio settings, but does not by itself
 explain the destination or meaning of this traffic.** Do not replay all captured
 traffic indiscriminately.
+
+### Opt-in audio-player replay build
+
+The `audio-filter-replay-s3` profile enables experimental POST endpoints
+`/api/audio/filter-startup` and `/api/audio/filter-word`, absent from
+ordinary builds. Each requires
+`{"confirm_muted":true}` and INIT already HIGH, and leaves INIT unchanged. The
+firmware cannot verify that external audio is muted or disconnected; the endpoint
+is unauthenticated, so use only on an isolated network. Never flash or invoke it
+without separate operator approval.
+
+The replay reproduces the observed initial LATCH window, 96-clock burst, two
+16-clock transfers and first 24-clock burst, but not the recurring traffic.
+Its delays run from the replay request, **not** from the earlier INIT edge.
+Command effects, timing requirements and persistence across INIT changes are
+unknown. GPIO errors cause an attempt to return ATT, SHIFT and LATCH LOW; this
+cannot guarantee their physical levels if a GPIO operation fails.
+
+The individual-word test also requires `bits` (12 or 16) and `value` (512 or
+1024; 17452 is also accepted with 16 bits), and sends that value LSB-first in
+one LATCH HIGH window. The first two values are **hypotheses borrowed from
+another chip**; the third is the first captured 16-bit word. Their effects are
+not known CXD2560M command specifications or guaranteed safe settings.
+
+In this diagnostic profile only, PCM diagnostic mode 3 inverts the 16-bit
+sign bit on the Sony PCM mirror after resampling. It is an experiment for a
+possible binary-format mismatch, not a validated input format. It leaves the
+optical stream unchanged. Mode 0 restores the ordinary format. Changing this
+mode can produce large unexpected analogue output; keep external audio
+disconnected or muted.
+
+The separate `audio-filter-left-s3` diagnostic profile uses left-justified
+PCM; `audio-filter-replay-s3` retains Philips framing for comparison. The
+normal `audio-player-s3` profile now uses the experimentally validated
+left-justified framing and automatically initializes the filter.
+
+### Audio-player 1 kHz control experiment
+
+With the external amplifier off, a 1 kHz stereo MP3 test stream playing and
+INIT HIGH, CH1 measured analogue LINE OUT. The captured startup replay raised
+the 1 kHz component substantially but did not remove the large harmonics.
+An isolated-word experiment then sent 16-bit words LSB-first:
+
+| Sequence | 1 kHz component | 6 kHz component |
+|----------|-----------------|-----------------|
+| Before any word | 0.054 V RMS | 0.068 V RMS |
+| `0x442C` | 1.220 V RMS | 0.560 V RMS |
+| `0x0400` | 1.220 V RMS | 0.560 V RMS |
+| `0x0200` | 0.610 V RMS | 0.280 V RMS |
+| `0x0400` | 1.220 V RMS | 0.560 V RMS |
+
+The other measured harmonics also approximately halved with `0x0200` and
+returned with `0x0400`. This is consistent with the related filter's
+attenuation behavior **after** `0x442C`, not proof of the complete protocol
+or the destination of every shared line. In a separate sequence following
+startup replay, both 12-bit reference words produced near-silence and 16-bit
+words later restored output. State and ordering therefore matter; do not
+generalize a single word's effect across different preceding states.
+
+The scope captured 80 ms at 62.5 MS/s with a 10x probe and 2 V/div; no ADC
+rail clipping was detected in the isolated-word captures. The 1 kHz and
+harmonic figures are spectral estimates; the high-frequency-inclusive output
+also contained substantial energy outside those bands. The original source
+and INIT LOW were restored after each experiment. The observed harmonic
+scaling suggests the distortion may precede the controlled gain, but does not
+identify the responsible IC or rule out other coupled effects.
+
+With the `audio-filter-left-s3` build and the same tone, the standalone
+`0x442C` word changed the output from a heavily distorted 0.673 V RMS
+fundamental with a 0.249 V RMS third harmonic to a 0.275 V RMS fundamental
+with a roughly 0.0004 V RMS third harmonic. Subsequent `0x0200` and `0x0400`
+words approximately halved and restored the signal. Reducing the generated
+tone from 0.125 to 0.001953 peak full scale reduced the fundamental from
+0.275 V to 0.0046 V RMS, approximately as expected; digital silence was
+quiet. These are scope-based estimates, not calibrated distortion figures.
+
+With 1 kHz on one input and 2 kHz on the other, CH1 followed the right test
+channel when the tones were swapped. The physical LINE OUT jack and the
+unmeasured channel were not independently identified, so this does not prove
+stereo wiring or channel order. The original radio stream also produced
+unclipped CH1 output, but its audio quality was not independently assessed.
+After testing, INIT LOW, PCM mode 0 and the original radio preset were
+restored; the left-justified **diagnostic** build remains installed.
+
+A subsequent listening check used the original radio preset with INIT HIGH,
+`0x442C` followed by the half-level `0x0200` word, and PCM mode 0. CH1 showed
+approximately 0.367 V RMS without scope clipping; the listener reported clean
+radio audio. This did not independently verify both analogue channels.
+
+With the same output and equal-amplitude test streams, measured fundamentals
+at 250 Hz, 500 Hz, 4 kHz and 8 kHz were about 0.274-0.278 V RMS; 12 kHz was
+0.183 V RMS. An offline run of the actual 28-tap, 48-to-32 kHz PCM resampler
+showed gain of 0.663 at 12 kHz, consistent with the observed roll-off. The
+32 kHz PCM path cannot reproduce frequencies above its 16 kHz Nyquist limit.
+
+With the external amplifier muted, separate temporary diagnostic builds were
+tested at 48 kHz and 44.1 kHz, using the same left-justified framing and
+`0x442C`/`0x0400` control words. Neither produced a usable 1 kHz tone on CH1:
+the measured fundamental was about 0.0001 V RMS at both rates. The 44.1 kHz
+build used simple sample dropping, not a production-quality resampler; this
+test does not establish the cause of the missing output. Restoring the 32 kHz
+build and repeating the test produced 0.275 V RMS at 1 kHz and 0.183 V RMS
+at 12 kHz. The Sony clock circuitry's behavior at the higher rates was not
+measured, so additional clock investigation is needed before adopting them.
+The original radio station and the experimentally observed full-relative-level
+`0x0400` setting were restored. One CH1 radio capture measured about 1.30 V RMS
+without scope clipping; that is not a calibrated line-level measurement.
+
+### Automatic startup and measured clocks
+
+The normal player sends two seconds of silence while clocks run, raises INIT,
+sends approximately one more second of silence, then clocks `0x442C` and
+`0x0400` LSB-first with LATCH HIGH. The words are separated by 20 ms. This
+timing is a conservative implementation of the tested sequence, not a
+manufacturer specification. Startup fails with INIT commanded LOW on detected
+PCM or GPIO errors; GPIO errors cannot guarantee physical pin levels. No
+unlatched capture traffic is replayed. Diagnostic profiles retain manual
+startup for experiments.
+
+After a firmware reboot, with no manual INIT or filter commands, CH1 measured
+0.275 V RMS at 1 kHz and about 0.00017 V RMS at its third harmonic; the same
+0.125-peak test stream produced 0.183 V RMS at 12 kHz. Only one analogue
+channel and a limited time window were measured. The optical output remains
+48 kHz; the Sony PCM path is 32 kHz. The audio ESP and Sony must power up
+together: no independent power-good signal or hardware interlock is provided.
+After a subsequent complete power cycle and automatic controller mute/relay
+sequence, the listener reported clean radio audio. The scope was unavailable
+for that final power-cycle check, so its analogue waveform was not measured.
+
+With the probe correctly set to 10x, IC501 pin 17 MCLK measured 16.3841 MHz
+and approximately 0-5.1 V; LRCKI measured 32,000.2 Hz. Their nearly 512:1
+ratio showed no obvious relative-phase drift in roughly 12 seconds, not proof
+of long-term lock. IC501 BCKI was 1.02401 MHz; its LRCKO and BCKO were
+256.001-256.002 kHz and 8.19205 MHz respectively, matching the signals
+observed at IC601 inputs. The Sony schematic connects IC601 pin 40 `512FSO`
+to IC501 MCLK via R671. Some fast edges showed apparent -2.9 to +7 V
+excursions; probe ringing versus real overshoot remains unresolved.
 
 ## Evidence and limits
 

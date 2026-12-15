@@ -11,6 +11,10 @@
 #include "soc/gpio_sig_map.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+#include "esp_private/gdma_link.h"
+#include <stdatomic.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +40,10 @@ struct sony_scan_engine {
   size_t *falls;
   unsigned submitted;
   unsigned in_flight;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  gdma_link_list_handle_t dma_link;
+  int dma_end_index;
+#endif
   bool timed;
   bool held;
   sony_timing_t timing;
@@ -52,6 +60,61 @@ static uint32_t read_u32(const uint8_t *data) {
   return data[0] | (uint32_t)data[1] << 8 | (uint32_t)data[2] << 16 |
          (uint32_t)data[3] << 24;
 }
+
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static sony_scan_engine_t *dma_engine;
+static atomic_uint dma_reclaims, dma_mount_errors;
+
+esp_err_t __real_gdma_link_mount_buffers(
+    gdma_link_list_handle_t list, int start_item_index,
+    const gdma_buffer_mount_config_t *buffers, size_t count, int *end_item_index);
+
+esp_err_t __wrap_gdma_link_mount_buffers(
+    gdma_link_list_handle_t list, int start_item_index,
+    const gdma_buffer_mount_config_t *buffers, size_t count, int *end_item_index) {
+  int end = 0;
+  esp_err_t err = __real_gdma_link_mount_buffers(
+      list, start_item_index, buffers, count, &end);
+  if (end_item_index && err == ESP_OK)
+    *end_item_index = end;
+  if (dma_engine && start_item_index == 0 && count == 1 && buffers &&
+      (buffers[0].buffer == dma_engine->buffers[0] ||
+       buffers[0].buffer == dma_engine->buffers[1])) {
+    if (err == ESP_OK) {
+      dma_engine->dma_link = list;
+      dma_engine->dma_end_index = end;
+    } else {
+      atomic_fetch_add(&dma_mount_errors, 1);
+    }
+  }
+  return err;
+}
+
+static esp_err_t reclaim_scan_dma(sony_scan_engine_t *engine) {
+  if (!engine->dma_link)
+    return ESP_OK;
+  /* LCD completion proves the waveform has left the FIFO. Some S3 GDMA
+   * descriptors retain ownership; reclaim only this completed scan chain. */
+  for (int i = 0; i <= engine->dma_end_index; ++i) {
+    gdma_lli_owner_t owner;
+    esp_err_t err = gdma_link_get_owner(engine->dma_link, i, &owner);
+    if (err != ESP_OK)
+      return err;
+    if (owner == GDMA_LLI_OWNER_DMA) {
+      err = gdma_link_set_owner(engine->dma_link, i, GDMA_LLI_OWNER_CPU);
+      if (err != ESP_OK)
+        return err;
+      atomic_fetch_add(&dma_reclaims, 1);
+    }
+  }
+  return ESP_OK;
+}
+
+uint32_t sony_scan_dma_reclaims(void) { return atomic_load(&dma_reclaims); }
+uint32_t sony_scan_dma_mount_errors(void) {
+  return atomic_load(&dma_mount_errors);
+}
+#endif
 
 static bool transfer_done(esp_lcd_panel_io_handle_t io,
                           esp_lcd_panel_io_event_data_t *event, void *context) {
@@ -295,6 +358,11 @@ static esp_err_t blank_and_drain(sony_scan_engine_t *engine) {
       break;
     }
     --engine->in_flight;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    esp_err_t reclaim = reclaim_scan_dma(engine);
+    if (err == ESP_OK)
+      err = reclaim;
+#endif
   }
   return err;
 }
@@ -333,6 +401,10 @@ esp_err_t sony_scan_close(sony_scan_engine_t *engine) {
     if (err == ESP_OK)
       err = cleanup;
   }
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  if (dma_engine == engine)
+    dma_engine = NULL;
+#endif
   for (unsigned i = 0; i < 2; ++i) {
     free(engine->templates[i]);
     free(engine->buffers[i]);
@@ -477,7 +549,7 @@ configure_bus:
   }
   esp_lcd_panel_io_i80_config_t config = {.cs_gpio_num = -1,
                                           .pclk_hz = 8000000,
-                                          .trans_queue_depth = 2,
+                                          .trans_queue_depth = 1,
                                           .on_color_trans_done = transfer_done,
                                           .user_ctx =
                                               xTaskGetCurrentTaskHandle(),
@@ -487,6 +559,9 @@ configure_bus:
   if (err != ESP_OK)
     goto fail;
   ulTaskNotifyTake(pdTRUE, 0);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  dma_engine = engine;
+#endif
   *result = engine;
   return ESP_OK;
 fail:
@@ -503,12 +578,16 @@ esp_err_t sony_scan_open_timed(sony_scan_engine_t **result, bool held) {
 }
 
 static esp_err_t wait_for_buffer(sony_scan_engine_t *engine) {
-  if (engine->in_flight < 2)
+  if (!engine->in_flight)
     return ESP_OK;
   if (!ulTaskNotifyTake(pdFALSE, pdMS_TO_TICKS(1000)))
     return ESP_ERR_TIMEOUT;
   --engine->in_flight;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  return reclaim_scan_dma(engine);
+#else
   return ESP_OK;
+#endif
 }
 
 static void held_delay(uint32_t ns) {

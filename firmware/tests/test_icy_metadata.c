@@ -80,5 +80,18 @@ int main(void) {
   strcpy(title, "Previous");
   assert(icy_metadata_filter(&parser, malformed, sizeof(malformed), &updated, title, sizeof(title)) == 1);
   assert(!updated && !strcmp(title, "Previous"));
+  const char art[] = "StreamTitle='Song';StreamUrl='https://example.com/cover.jpg?x=1';";
+  uint8_t art_block[96] = {'x', 5};
+  memcpy(art_block + 2, art, strlen(art));
+  icy_metadata_init(&parser, 1);
+  icy_metadata_filter(&parser, art_block, 82, &updated, title, sizeof(title));
+  assert(updated && parser.artwork_updated && !strcmp(title, "Song"));
+  assert(!strcmp(parser.artwork_url, "https://example.com/cover.jpg?x=1"));
+  const char non_image[] = "StreamUrl='https://example.com/station';";
+  uint8_t url_block[50] = {'x', 3};
+  memcpy(url_block + 2, non_image, strlen(non_image));
+  icy_metadata_init(&parser, 1);
+  icy_metadata_filter(&parser, url_block, sizeof(url_block), &updated, title, sizeof(title));
+  assert(parser.artwork_updated && !parser.artwork_url[0]);
   puts("ICY tests passed: 128 fragmentation sizes, empty blocks/titles, apostrophes, maximum block, no metadata and missing title");
 }

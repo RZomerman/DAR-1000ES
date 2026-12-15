@@ -35,11 +35,378 @@ class TextState(ctypes.Structure):
 
 
 class ScreenPinProfileTests(unittest.TestCase):
+    def test_boot_animation_starts_without_audio_or_network(self):
+        source = (ROOT / "main/sony_screen.c").read_text()
+        start = source[source.index("static esp_err_t start_radio_display_locked("):
+                       source.index("esp_err_t sony_screen_start_from_check(")]
+        boot = source[source.index("esp_err_t sony_screen_startup(void)"):
+                      source.index("esp_err_t sony_screen_start_from_boot(void)")]
+        main = (ROOT / "main/main.c").read_text()
+        app = main[main.index("void app_main(void)"):]
+        self.assertLess(app.index("sony_controller_io_init()"),
+                        app.index("sony_screen_init()"))
+        self.assertLess(app.index("sony_screen_init()"),
+                        app.index("sony_screen_startup()"))
+        self.assertLess(app.index("sony_screen_startup()"),
+                        app.index("sony_uart_link_init()"))
+        self.assertLess(app.index("sony_screen_startup()"),
+                        app.index("nvs_flash_init()"))
+        harness = r"""
+#define CONFIG_SONY_SPLIT_CONTROLLER
+#include "sony_startup.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+typedef int esp_err_t;
+typedef int sony_display_mode_t;
+typedef struct {
+    int setup_ns, clock_low_ns, clock_high_ns, strobe_ns, latch_guard_ns;
+    int blank_before_ns, blank_after_ns, on_ns, off_ns, pulses;
+} sony_timing_t;
+enum { ESP_OK = 0, ESP_ERR_INVALID_STATE = 1, ESP_ERR_INVALID_ARG = 2,
+       ESP_ERR_NO_MEM = 3, RADIO_PIN_PROFILE = 0, SONY_DISPLAY_NOW_PLAYING = 0,
+       portMAX_DELAY = 0, pdPASS = 1 };
+static int frame_lock, control_lock = 1, task_result = pdPASS;
+static atomic_bool running, preview_only, display_requested, timing_requested, stop_requested;
+static atomic_uint pin_profile_index, timing_revision, completed_frames, held_switches,
+                   held_last_interval_us;
+static atomic_int last_error;
+static bool startup_requested, preview_start_requested, remembered_radio_timing_valid;
+static bool follow_radio, follow_spectrum, display_dim;
+static struct { bool active; } scrolling_text, preset_overlay;
+static sony_timing_t remembered_radio_timing, display_timing;
+static sony_display_mode_t radio_display_mode;
+static sony_startup_t startup;
+static uint64_t words[26];
+#define portENTER_CRITICAL(p) ((void)(p))
+#define portEXIT_CRITICAL(p) ((void)(p))
+static void xSemaphoreTake(int l, int t) { (void)l; (void)t; }
+static void xSemaphoreGive(int l) { (void)l; }
+static bool sony_display_mode_graphical(int mode) { (void)mode; return false; }
+static int sony_timing_validate(const sony_timing_t *timing) { (void)timing; return 0; }
+#define sony_spectrum_init() ESP_OK
+#define sony_spectrum_enable(v) ((void)(v))
+static int64_t esp_timer_get_time(void) { return 1234567; }
+static void scan_task(void *arg) { (void)arg; }
+static int xTaskCreatePinnedToCore(void (*fn)(void *), const char *name, int size,
+                                   void *arg, int priority, void *out, int core) {
+    (void)fn; (void)name; (void)size; (void)arg; (void)priority; (void)out; (void)core;
+    assert(startup.active && startup.started_us == 1234567);
+    return task_result;
+}
+""" + start + boot + r"""
+int main(void) {
+    assert(sony_screen_startup() == ESP_OK);
+    assert(running && startup.active && display_requested && follow_radio);
+    assert(!startup_requested && display_dim);
+    assert(sony_screen_startup() == ESP_ERR_INVALID_STATE);
+    running = false; task_result = 0;
+    assert(sony_screen_startup() == ESP_ERR_NO_MEM);
+    assert(!running && !display_requested && !follow_radio && stop_requested && !startup.active);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "boot.c"
+            path.write_text(harness)
+            binary = Path(temp) / "boot"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(ROOT / "main"), str(path),
+                            str(ROOT / "main/sony_startup.c"),
+                            str(ROOT / "main/sony_text.c"),
+                            "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_preview_disables_buffers_before_touching_scan_pins(self):
+        source = (ROOT / "main/sony_screen.c").read_text()
+        prepare = source[source.index("static esp_err_t prepare_scan_outputs("):
+                         source.index("#endif\n\nstatic void scan_task(")]
+        harness = r"""
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+static atomic_bool preview_only, stop_requested;
+static int sequence[4], count, fail_disable, fail_idle;
+static esp_err_t sony_controller_display_buffers(bool enable) {
+    sequence[count++] = enable ? 3 : 1;
+    return !enable && fail_disable ? -1 : 0;
+}
+static esp_err_t hold_idle_outputs(void) {
+    sequence[count++] = 2;
+    return fail_idle ? -2 : 0;
+}
+""" + prepare + r"""
+int main(void) {
+    preview_only = true;
+    assert(prepare_scan_outputs() == 0 && count == 2);
+    assert(sequence[0] == 1 && sequence[1] == 2);
+    count = 0; fail_disable = 1;
+    assert(prepare_scan_outputs() == -1 && count == 1 && sequence[0] == 1);
+    count = 0; fail_disable = 0; fail_idle = 1; preview_only = false;
+    assert(prepare_scan_outputs() == -2 && count == 1 && sequence[0] == 2);
+    count = 0; fail_idle = 0;
+    assert(prepare_scan_outputs() == 0 && count == 2);
+    assert(sequence[0] == 2 && sequence[1] == 3);
+    count = 0; stop_requested = true;
+    assert(prepare_scan_outputs() == 0 && count == 1 && sequence[0] == 2);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "preview.c"
+            path.write_text(harness)
+            binary = Path(temp) / "preview"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_virtual_display_starts_preview_and_refuses_hardware_scan(self):
+        source = (ROOT / "main/sony_screen.c").read_text()
+        funcs = source[source.index("bool sony_screen_is_preview(void)"):
+                       source.index("#endif\n\nstatic void stop_display_locked")]
+        harness = r"""
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+typedef int esp_err_t;
+enum { ESP_OK = 0, ESP_ERR_INVALID_STATE = 2, SONY_DISPLAY_VU_STEREO = 3, portMAX_DELAY = 0 };
+static int control_lock = 1, starts, presses;
+static atomic_bool running, preview_only;
+static bool preview_start_requested;
+static void xSemaphoreTake(int l, int t) { (void)l; (void)t; }
+static void xSemaphoreGive(int l) { (void)l; }
+static int start_radio_display_locked(int mode) {
+    assert(mode == SONY_DISPLAY_VU_STEREO && preview_start_requested);
+    if (running) return ESP_ERR_INVALID_STATE;
+    ++starts; preview_only = preview_start_requested; running = true; return ESP_OK;
+}
+static int display_button_action_locked(bool long_press) {
+    (void)long_press; assert(preview_start_requested); ++presses;
+    if (!running) { running = true; preview_only = preview_start_requested; }
+    return ESP_OK;
+}
+""" + funcs + r"""
+int main(void) {
+    assert(!sony_screen_is_preview());
+    assert(sony_screen_virtual_check() == ESP_OK && starts == 1);
+    assert(sony_screen_is_preview() && !preview_start_requested);
+    assert(sony_screen_virtual_display_button(false) == ESP_OK && presses == 1);
+    preview_only = false;
+    assert(sony_screen_virtual_display_button(false) == ESP_ERR_INVALID_STATE);
+    assert(presses == 1 && !preview_start_requested);
+    running = false;
+    assert(sony_screen_virtual_display_button(false) == ESP_OK && presses == 2);
+    assert(sony_screen_is_preview() && !preview_start_requested);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "virtual-preview.c"
+            path.write_text(harness)
+            binary = Path(temp) / "virtual-preview"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_split_controller_buffers_fail_closed_and_controls_stay_disabled(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "driver").mkdir()
+            (directory / "hal").mkdir()
+            (directory / "soc").mkdir()
+            (directory / "esp_attr.h").write_text("#define IRAM_ATTR\n")
+            (directory / "soc/gpio_struct.h").write_text(
+                "#pragma once\nstatic int GPIO;\n")
+            (directory / "hal/gpio_ll.h").write_text(
+                "#pragma once\nvoid gpio_ll_set_level(int *hardware, int pin, int value);\n")
+            (directory / "esp_err.h").write_text(
+                "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
+                "#define ESP_ERR_INVALID_ARG 1\n#define ESP_ERR_INVALID_STATE 2\n")
+            (directory / "driver/gpio.h").write_text(r"""
+#pragma once
+#include <stdint.h>
+#include "esp_err.h"
+typedef int gpio_num_t;
+typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en, intr_type; } gpio_config_t;
+enum { GPIO_MODE_OUTPUT, GPIO_PULLUP_DISABLE, GPIO_PULLDOWN_DISABLE, GPIO_INTR_DISABLE };
+esp_err_t gpio_set_level(gpio_num_t pin, int level);
+esp_err_t gpio_config(const gpio_config_t *config);
+""")
+            harness = r"""
+#include <assert.h>
+#include <setjmp.h>
+#include "driver/gpio.h"
+static int levels[49], output[49], fail_pin = -1, fail_level, failures;
+static int writes[100], write_count;
+static jmp_buf panic_return;
+void gpio_ll_set_level(int *hardware, int pin, int value) {
+    (void)hardware; levels[pin] = value;
+}
+void __real_abort(void) { longjmp(panic_return, 1); }
+esp_err_t gpio_set_level(gpio_num_t pin, int level) {
+    if (pin == fail_pin && level == fail_level && failures) {
+        --failures;
+        return -7;
+    }
+    levels[pin] = level;
+    if (write_count < 100) writes[write_count++] = pin * 2 + level;
+    return ESP_OK;
+}
+esp_err_t gpio_config(const gpio_config_t *config) {
+    for (int i = 0; i < 49; ++i) {
+        if (!(config->pin_bit_mask & (1ULL << i))) continue;
+        if (i >= 9 && i <= 11) assert(levels[i] == 0);
+        if (i >= 4 && i <= 6) {
+            assert(levels[i] == 0);
+            assert(output[11] && levels[11] == 0);
+        }
+        output[i] = 1;
+    }
+    return ESP_OK;
+}
+#include "sony_controller_io.c"
+int main(void) {
+    assert(sony_controller_io_init() == ESP_OK);
+    assert(output[9] && output[10] && output[11]);
+    assert(!levels[9] && !levels[10] && !levels[11]);
+    assert(output[4] && output[5] && output[6]);
+    assert(sony_controller_display_buffers_state() == 0);
+    assert(sony_controller_io_set(SONY_IO_RELAY, true) == ESP_ERR_INVALID_STATE);
+    assert(sony_controller_io_set(SONY_IO_U2, true) == ESP_OK && levels[11]);
+    assert(sony_controller_io_set(SONY_IO_A_MUTE, true) == ESP_OK && levels[4]);
+    assert(sony_controller_io_set(SONY_IO_D_MUTE, true) == ESP_OK && levels[6]);
+    assert(sony_controller_io_set(SONY_IO_RELAY, true) == ESP_OK && levels[5]);
+    assert(sony_controller_io_set(SONY_IO_U2, false) == ESP_OK);
+    assert(!levels[11] && !levels[4] && !levels[5] && !levels[6]);
+    assert(sony_controller_display_buffers(true) == ESP_OK);
+    assert(levels[9] && levels[10] && !levels[11]);
+    assert(sony_controller_display_buffers_state() == 1);
+    assert(sony_controller_display_buffers(false) == ESP_OK);
+    assert(!levels[9] && !levels[10] && !levels[11]);
+    fail_pin = 9; fail_level = 1; failures = 1;
+    assert(sony_controller_display_buffers(true) == -7);
+    assert(!levels[9] && !levels[10] && !levels[11]);
+    assert(sony_controller_display_buffers_state() == 0);
+    assert(sony_controller_display_buffers(true) == ESP_OK);
+    fail_pin = 9; fail_level = 0; failures = 1;
+    assert(sony_controller_display_buffers(false) == -7);
+    assert(!levels[10] && !levels[11]);
+    assert(sony_controller_display_buffers_state() == -1);
+    assert(sony_controller_display_buffers(false) == ESP_OK);
+    assert(sony_controller_display_buffers_state() == 0);
+    assert(sony_controller_io_audio(false, false, false) == ESP_OK && !levels[11] &&
+           !levels[4] && !levels[5] && !levels[6]);
+    fail_pin = 11; fail_level = 1; failures = 1;
+    assert(sony_controller_io_audio(true, true, true) == -7 && !levels[11] && !levels[6]);
+    write_count = 0;
+    fail_pin = 5; fail_level = 1; failures = 1;
+    assert(sony_controller_io_audio(true, true, true) == -7 &&
+           levels[11] && !levels[4] && !levels[5] && !levels[6]);
+    write_count = 0;
+    assert(sony_controller_io_audio(true, true, true) == ESP_OK && levels[11] &&
+           levels[4] && levels[5] && levels[6]);
+    assert(write_count == 3 && writes[0] == 11 && writes[1] == 13 && writes[2] == 9);
+    write_count = 0;
+    assert(sony_controller_io_audio(false, true, false) == ESP_OK);
+    assert(levels[11] && !levels[4] && levels[5] && levels[6]);
+    assert(write_count == 1 && writes[0] == 8);
+    write_count = 0;
+    assert(sony_controller_io_audio(false, true, true) == ESP_OK);
+    assert(write_count == 1 && writes[0] == 9);
+    write_count = 0;
+    assert(sony_controller_io_audio(false, false, false) == ESP_OK);
+    assert(levels[11] && !levels[4] && levels[5] && !levels[6]);
+    assert(write_count == 2 && writes[0] == 8 && writes[1] == 12);
+    assert(sony_controller_io_audio(false, true, true) == ESP_OK);
+    fail_pin = 6; fail_level = 0; failures = 1;
+    assert(sony_controller_io_audio(false, false, false) == -7);
+    assert(levels[6] && !levels[4] && levels[5]);
+    assert(sony_controller_io_audio(false, false, false) == ESP_OK && !levels[4] &&
+           levels[5] && !levels[6] && levels[11]);
+    fail_pin = 6; fail_level = 1; failures = 1;
+    assert(sony_controller_io_audio(false, true, true) == -7);
+    assert(!levels[6] && !levels[4] && levels[5]);
+    assert(sony_controller_io_audio(false, true, true) == ESP_OK);
+    assert(sony_controller_display_buffers(true) == ESP_OK);
+    if (!setjmp(panic_return))
+        __wrap_abort();
+    assert(!levels[4] && !levels[5] && !levels[6] &&
+           !levels[9] && !levels[10] && levels[11]);
+    return 0;
+}
+"""
+            path = directory / "buffers.c"
+            path.write_text(harness)
+            binary = directory / "buffers"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(directory), "-I", str(ROOT / "main"),
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_split_profile_rejects_legacy_pins_and_scan_paths_disable_buffers(self):
+        source = (ROOT / "main/sony_screen.c").read_text()
+        profiles = source[source.index("#ifdef CONFIG_SONY_SPLIT_CONTROLLER\nstatic const sony_pin_profile_t"):
+                          source.index("static const uint64_t frequency[]")]
+        switch = source[source.index("#ifndef CONFIG_SONY_SPLIT_CONTROLLER\nstatic esp_err_t release_profile("):
+                        source.index("esp_err_t sony_screen_init(")]
+        task = source[source.index("static esp_err_t prepare_scan_outputs("):
+                      source.index("static esp_err_t start_radio_display_locked(")]
+        self.assertLess(task.index("sony_controller_display_buffers(false)"),
+                        task.index("hold_idle_outputs()"))
+        self.assertLess(task.index("hold_idle_outputs()"),
+                        task.index("sony_controller_display_buffers(true)"))
+        for branch in task.split("vTaskDelete(NULL);")[:-1]:
+            self.assertIn("sony_controller_display_buffers(false)", branch)
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "driver").mkdir()
+            gpio = """
+#pragma once
+#include <stdint.h>
+typedef int gpio_num_t;
+typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en; } gpio_config_t;
+enum { GPIO_MODE_INPUT, GPIO_PULLUP_DISABLE, GPIO_PULLDOWN_DISABLE };
+"""
+            for pin in (7, 8, 15, 16, 17, 18):
+                gpio += f"#define GPIO_NUM_{pin} {pin}\n"
+            (directory / "driver/gpio.h").write_text(gpio)
+            harness = r"""
+#define CONFIG_SONY_SPLIT_CONTROLLER 1
+#include <assert.h>
+#include <stdatomic.h>
+#include <string.h>
+#include "sony_pins.h"
+typedef int esp_err_t;
+enum { ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE };
+static atomic_bool running;
+""" + profiles + r"""
+""" + switch + r"""
+int main(void) {
+    const int expected[] = {7, 15, 16, 18, 8, 17};
+    assert(!strcmp(sony_pins_get()->id, "production"));
+    for (int i = 0; i < 6; ++i) assert(sony_pins_get()->pins[i] == expected[i]);
+    assert(select_pin_profile("original") == ESP_ERR_INVALID_ARG);
+    assert(select_pin_profile("ahct-v2") == ESP_ERR_INVALID_ARG);
+    assert(select_pin_profile("production") == ESP_OK);
+    return 0;
+}
+"""
+            path = directory / "production.c"
+            path.write_text(harness)
+            binary = directory / "production"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(directory), "-I", str(ROOT / "main"),
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_idle_only_switch_releases_old_pins_and_rolls_back_failure(self):
         source = (ROOT / "main/sony_screen.c").read_text()
-        profiles = source[source.index("static const sony_pin_profile_t pin_profiles[]"):
+        profiles = source[source.index("#ifdef CONFIG_SONY_SPLIT_CONTROLLER\nstatic const sony_pin_profile_t"):
                           source.index("static const uint64_t frequency[]")]
-        switch = source[source.index("static esp_err_t release_profile("):
+        switch = source[source.index("#ifndef CONFIG_SONY_SPLIT_CONTROLLER\nstatic esp_err_t release_profile("):
                         source.index("esp_err_t sony_screen_init(")]
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -249,6 +616,39 @@ class ScreenTextTests(unittest.TestCase):
 
 
 class ScreenTimedCacheTests(unittest.TestCase):
+    def test_waits_for_each_in_flight_transfer(self):
+        source = (ROOT / "main/sony_capture_replay.c").read_text()
+        function = source[source.index("static esp_err_t wait_for_buffer("):
+                          source.index("static void held_delay(")]
+        harness = r"""
+#include <assert.h>
+typedef struct { unsigned in_flight; } sony_scan_engine_t;
+typedef int esp_err_t;
+enum { ESP_OK, ESP_ERR_TIMEOUT, pdFALSE };
+static int notified, waits;
+#define pdMS_TO_TICKS(x) (x)
+static int ulTaskNotifyTake(int clear, int timeout) {
+    (void)clear; (void)timeout; ++waits; return notified;
+}
+""" + function + r"""
+int main(void) {
+    sony_scan_engine_t engine = {0};
+    assert(wait_for_buffer(&engine) == ESP_OK && waits == 0);
+    engine.in_flight = 1;
+    assert(wait_for_buffer(&engine) == ESP_ERR_TIMEOUT && engine.in_flight == 1);
+    notified = 1;
+    assert(wait_for_buffer(&engine) == ESP_OK && engine.in_flight == 0);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "wait.c"
+            path.write_text(harness)
+            binary = Path(temp) / "wait"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_completed_buffers_reuse_only_identical_continuations(self):
         source = (ROOT / "main/sony_capture_replay.c").read_text()
         model = source[source.index("typedef struct {"):
@@ -401,6 +801,7 @@ class ScreenSpectrumTests(unittest.TestCase):
             subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
                             str(ROOT / "tests/test_sony_spectrum.c"),
                             str(ROOT / "main/sony_spectrum_dsp.c"),
+                            str(ROOT / "main/sony_text.c"),
                             "-lm", "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
@@ -417,6 +818,17 @@ class ScreenRadioStatusTests(unittest.TestCase):
 
 
 class ScreenDisplayModeTests(unittest.TestCase):
+    def test_startup_frames_and_completion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "startup"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=undefined",
+                            str(ROOT / "tests/test_sony_startup.c"),
+                            str(ROOT / "main/sony_startup.c"),
+                            str(ROOT / "main/sony_text.c"),
+                            "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_metadata_views_fallbacks_and_quantized_dim_cycle(self):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "display-modes"
@@ -505,6 +917,39 @@ int main(void) {
 
 
 class ScreenCheckStartTests(unittest.TestCase):
+    def test_controller_boot_starts_now_playing(self):
+        source = (ROOT / "main/sony_screen.c").read_text()
+        start = source[source.index("esp_err_t sony_screen_start_from_boot("):
+                       source.index("\n#endif", source.index("esp_err_t sony_screen_start_from_boot("))]
+        harness = r"""
+#include <assert.h>
+typedef int esp_err_t;
+enum { ESP_OK = 0, ESP_ERR_INVALID_STATE = 1, SONY_DISPLAY_NOW_PLAYING = 2,
+       portMAX_DELAY = 0 };
+static int control_lock, starts, result;
+static void xSemaphoreTake(int lock, int timeout) { assert(lock); (void)timeout; }
+static void xSemaphoreGive(int lock) { assert(lock); }
+static esp_err_t start_radio_display_locked(int mode) {
+    assert(mode == SONY_DISPLAY_NOW_PLAYING); ++starts; return result;
+}
+""" + start + r"""
+int main(void) {
+    assert(sony_screen_start_from_boot() == ESP_ERR_INVALID_STATE && !starts);
+    control_lock = 1;
+    assert(sony_screen_start_from_boot() == ESP_OK && starts == 1);
+    result = ESP_ERR_INVALID_STATE;
+    assert(sony_screen_start_from_boot() == ESP_ERR_INVALID_STATE && starts == 2);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "boot.c"
+            path.write_text(harness)
+            binary = Path(temp) / "boot"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_check_start_is_guarded_and_uses_standard_radio_scan(self):
         source = (ROOT / "main/sony_screen.c").read_text()
         ready = source[source.index("static bool radio_controls_ready("):
@@ -518,6 +963,7 @@ class ScreenCheckStartTests(unittest.TestCase):
 #include <stdint.h>
 #include <string.h>
 #include "sony_display_modes.h"
+#define RADIO_PIN_PROFILE 1
 typedef int esp_err_t;
 enum { ESP_OK = 0, ESP_ERR_INVALID_STATE = 1, ESP_ERR_INVALID_ARG = 2,
        ESP_ERR_NO_MEM = 3, pdPASS = 1, portMAX_DELAY = 0 };
@@ -576,7 +1022,7 @@ int main(void) {
     assert(running && display_requested && timing_requested && !stop_requested);
     assert(follow_radio && follow_spectrum && analyzer_enabled && display_dim);
     assert(radio_display_mode == SONY_DISPLAY_VU_STEREO);
-    assert(display_timing.on_ns == 93625 && display_timing.off_ns == 68875);
+    assert(display_timing.on_ns == 78000 && display_timing.off_ns == 84500);
     assert(!sony_timing_validate(&display_timing));
     for (unsigned i = 0; i < 26; ++i) assert(!words[i]);
     assert(sony_screen_start_from_check() == ESP_ERR_INVALID_STATE);
@@ -795,16 +1241,28 @@ int main(void) {
         .blank_before_ns=10000, .blank_after_ns=10000,
         .on_ns=58500, .off_ns=104000, .pulses=1};
     radio_display_mode = SONY_DISPLAY_NOW_PLAYING;
-    for (unsigned i = 1; i <= SONY_DISPLAY_MODE_COUNT; ++i) {
+    const sony_display_mode_t cycle[] = {
+        SONY_DISPLAY_STREAM_SOURCE, SONY_DISPLAY_AUDIO_FORMAT,
+        SONY_DISPLAY_BITRATE, SONY_DISPLAY_STATION_GENRE,
+        SONY_DISPLAY_STREAM_URL, SONY_DISPLAY_EQUALIZER,
+        SONY_DISPLAY_VU_CENTER, SONY_DISPLAY_NOW_PLAYING
+    };
+    for (unsigned i = 0; i < sizeof(cycle) / sizeof(cycle[0]); ++i) {
         assert(sony_screen_display_mode_press(false) == ESP_OK);
-        assert(sony_screen_display_mode() == i % SONY_DISPLAY_MODE_COUNT);
-        assert(follow_spectrum == sony_display_mode_graphical(i % SONY_DISPLAY_MODE_COUNT));
+        assert(sony_screen_display_mode() == cycle[i]);
+        assert(follow_spectrum == sony_display_mode_graphical(cycle[i]));
         assert(analyzer_enabled == follow_spectrum);
         assert(!scrolling_text.active);
         for (unsigned slot = 1; slot <= 22; ++slot)
             assert(words[slot] == 0);
         assert(display_timing.on_ns == 58500);
     }
+    assert(sony_screen_set_display_mode(SONY_DISPLAY_ESP_IP) == ESP_OK);
+    assert(sony_screen_display_mode_press(false) == ESP_OK);
+    assert(sony_screen_display_mode() == SONY_DISPLAY_EQUALIZER);
+    assert(sony_screen_set_display_mode(SONY_DISPLAY_VU_STEREO) == ESP_OK);
+    assert(sony_screen_display_mode_press(false) == ESP_OK);
+    assert(sony_screen_display_mode() == SONY_DISPLAY_VU_CENTER);
     uint32_t peak[] = {23199, 0};
     assert(sony_screen_set_display_mode(SONY_DISPLAY_VU_STEREO) == ESP_OK);
     assert(sony_vfd_show_vu(peak, peak, peak) == ESP_OK);
@@ -840,10 +1298,11 @@ int main(void) {
     int64_t started = scrolling_text.started_us;
     assert(sony_screen_set_display_mode(SONY_DISPLAY_AUDIO_FORMAT) == ESP_OK);
     assert(scrolling_text.active && scrolling_text.started_us == started);
+    const unsigned on[] = {78000, 109125, 140375, 0, 78000};
+    const int levels[] = {1, 2, 3, 0, 1};
     for (unsigned level = 0; level < 5; ++level) {
         assert(sony_screen_display_mode_press(true) == ESP_OK);
-        assert(sony_display_dim_level(&display_timing) == (int)level);
-        const unsigned on[] = {93625, 109250, 124750, 78000, 58500};
+        assert(sony_display_dim_level(&display_timing) == levels[level]);
         assert(display_timing.on_ns == on[level]);
         assert(radio_display_mode == SONY_DISPLAY_AUDIO_FORMAT);
     }
@@ -882,7 +1341,8 @@ int main(void) {
     assert(output[0] == 123 && output[24] == 456);
     memset(output + 1, 0, 22 * sizeof(*output));
     assert(preset_overlay_frame(now + 1000000, output));
-    assert(output[2] == 0x7ffffffffULL);
+    assert(sony_text_parse(&label, "Loading", now));
+    assert(output[16] == label.glyphs[0] && !output[2]);
     assert(preset_overlay_frame(now + 61000000, output));
     assert(preset_overlay.active && !preset_overlay.result_ready);
     sony_vfd_preset_start(5, 4, true);
@@ -892,7 +1352,7 @@ int main(void) {
     assert(preset_overlay.result_ready);
     assert(sony_screen_set_display_mode(SONY_DISPLAY_VU_STEREO) == ESP_OK);
     assert(preset_overlay_frame(now + 1050000, output));
-    assert(output[2] == 0x7ffffffffULL);
+    assert(output[16] == label.glyphs[0] && !output[2]);
     assert(preset_overlay_frame(now + 1100000, output));
     assert(sony_text_parse(&label, "Example FM", now));
     for (unsigned i = 0; i < 22; ++i)
@@ -1101,6 +1561,14 @@ class ScreenTimingTests(unittest.TestCase):
             prior = sample
         self.assertEqual(wave[-1] & 0x2d, 0x21)
         return visible
+
+    def test_zero_duty_never_enables_output(self):
+        timing = self.library.sony_timing_defaults()
+        timing.off_ns += timing.on_ns
+        timing.on_ns = 0
+        wave = self.generate(timing, [0xffffffffff] * 26)
+        self.assertFalse(any(sample & 4 for sample in wave))
+        self.assertEqual(self.visible_words(wave), [])
 
     def test_scanning_all_40_bits_grid_order_and_repeated_clear_only(self):
         words = [(0x8123456789 ^ (slot << 16)) for slot in range(26)]

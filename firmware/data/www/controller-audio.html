@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/favicon.ico?v=es1" type="image/x-icon">
+<title>Audio ESP Diagnostics</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf8f2;color:#1b1814;font:16px/1.5 "Helvetica Neue",Arial,sans-serif}
+.mast{display:flex;align-items:center;gap:24px;padding:16px 4%;background:#221f1c;color:#f5f0e2;border-bottom:1px solid #aa9564}
+.brand{font:700 29px Georgia,serif;letter-spacing:.16em}.identity{padding-left:20px;border-left:1px solid #867652;color:#d5c59d;font-size:11px;letter-spacing:.2em;text-transform:uppercase}
+.identity em{display:block;font:italic 14px Georgia,serif;letter-spacing:0;text-transform:none;color:#c8bda7}
+nav{margin-left:auto;display:flex;flex-wrap:wrap;gap:20px}nav a{color:#e4dac3;text-decoration:none;text-transform:uppercase;font-size:11px;letter-spacing:.18em}
+main{max-width:1420px;margin:auto;padding:52px 4% 80px}h1{font-size:42px;font-weight:400;border-bottom:1px solid;padding-bottom:18px;margin:0 0 30px}
+h1 em{display:block;color:#a58a4e;font:italic 20px Georgia,serif}h2{font-weight:400;letter-spacing:.04em}
+.card{background:#fff;border:1px solid #e5dfd1;padding:24px;margin-top:24px}.muted{color:#716b60}a{color:#806b3c}.badge{color:#806b3c;text-transform:uppercase;letter-spacing:.12em;font-size:12px}
+dl{display:grid;grid-template-columns:170px 1fr;gap:8px 18px}dt{color:#716b60}dd{margin:0;overflow-wrap:anywhere}
+button,input{font:inherit;border:1px solid #a79c87;padding:9px 13px}button{background:#f5f1e7;cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:3px solid #a58a4e;outline-offset:2px}.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+pre{background:#221f1c;color:#eee9da;padding:16px;min-height:100px;max-height:380px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 monospace}
+@media(max-width:760px){.mast{flex-wrap:wrap;gap:12px}nav{width:100%;margin:0}.identity{margin-left:auto}main{padding:36px 5% 60px}h1{font-size:34px}dl{grid-template-columns:110px 1fr}}
+</style>
+</head>
+<body>
+<header class="mast"><span class="brand">SONY</span><span class="identity">Extremely High Standard<em>DAR-1000ES Controller</em></span>
+<nav aria-label="Main navigation"><a href="/">Overview</a><a href="/now-playing">Now playing diagnostics</a><a href="/settings">Settings</a></nav></header>
+<main>
+<h1><em>Audio ESP telemetry</em>Now playing diagnostics</h1>
+<section class="card">
+ <p id="link" class="badge">Waiting for controller...</p>
+ <p id="playback" style="font-size:24px">Playback state unknown</p>
+ <p id="mute-hint" class="muted">Playback status never changes mute or relay outputs automatically.</p>
+ <dl>
+  <dt>Station / sender</dt><dd id="station">—</dd><dt>Title</dt><dd id="title">—</dd>
+  <dt>Artist</dt><dd id="artist">—</dd><dt>Album</dt><dd id="album">—</dd>
+  <dt>Codec</dt><dd id="codec">—</dd><dt>Bitrate</dt><dd id="bitrate">—</dd>
+  <dt>Sample rate</dt><dd id="rate">—</dd><dt>Channels</dt><dd id="channels">—</dd>
+  <dt>Genre</dt><dd id="genre">—</dd><dt>Player error</dt><dd id="player-error">—</dd>
+  <dt>Selection sequence</dt><dd id="sequence">—</dd><dt>Status messages</dt><dd id="received">—</dd>
+  <dt>Bad UART frames</dt><dd id="bad-frames">—</dd><dt>Last message age</dt><dd id="age">—</dd>
+ </dl>
+ <p class="muted">Values come from the latest status message received over UART. When the link is offline, the last message is retained below but must be treated as stale.</p>
+ <details><summary>Latest received status message</summary><pre id="raw">No status received.</pre></details>
+</section>
+<section class="card">
+ <h2>UART status change log</h2>
+ <p class="muted">Records changes observed while this page is open. It is not a capture of every UART frame and is not stored on the controller.</p>
+ <div class="row"><button id="clear-status" type="button">Clear</button><button id="save-status" type="button">Download</button><a href="/logs">Controller system log</a></div>
+ <pre id="status-log">No changes recorded.</pre>
+</section>
+<section class="card">
+ <h2>Audio ESP system log</h2>
+ <p class="muted">Optional direct connection from this browser to the player. Enter the player IP address or hostname; no player webpage changes are needed. Logs can contain sensitive stream or network information.</p>
+ <div class="row"><label for="player-host">Player address</label><input id="player-host" placeholder="e.g. 192.168.1.20" autocomplete="off">
+  <button id="connect-log" type="button">Connect log</button><button id="disconnect-log" type="button" disabled>Disconnect</button>
+  <button id="clear-player" type="button">Clear</button><button id="save-player" type="button">Download</button></div>
+ <p id="log-state" class="muted">Audio log disconnected.</p>
+ <pre id="player-log">No audio system log received.</pre>
+</section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const statusLog = [], playerLog = [];
+  let previous = null, socket = null, playerFragment = "";
+  const text = value => value === undefined || value === null || value === "" ? "—" : String(value);
+  function showLog(id, lines, empty) { $(id).textContent = lines.length ? lines.join("\n") : empty; }
+  function add(lines, line, limit) { lines.push(line); while (lines.length > limit) lines.shift(); }
+  function download(name, lines) {
+    const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], {type:"text/plain"}));
+    const a = document.createElement("a"); a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  function render(data) {
+    const connected = data?.connected === true && data.status && typeof data.status === "object";
+    const s = data?.status || {};
+    $("link").textContent = connected ? "UART online" : "UART offline — last message is stale";
+    $("playback").textContent = connected ? `${s.airplay ? "AirPlay" : "Radio"} · ${s.playing ? "Playing" : "Not playing"}` : "Playback state unknown";
+    $("mute-hint").textContent = connected && s.playing ?
+      "Player reports playing. The controller commands the mute and relay outputs automatically; this does not verify physical voltages." :
+      "The controller commands mute and relay outputs LOW when playback stops or the link is stale; physical levels are not measured.";
+    for (const field of ["station","title","artist","album","codec","bitrate","channels","genre"])
+      $(field).textContent = connected ? text(s[field]) : "—";
+    $("rate").textContent = connected && s.rate ? `${s.rate} Hz` : "—";
+    $("player-error").textContent = connected ? text(s.error) : "—";
+    $("sequence").textContent = data ? text(data.sequence) : "—";
+    $("received").textContent = data ? text(data.received) : "—";
+    $("bad-frames").textContent = data ? text(data.bad_frames) : "—";
+    $("age").textContent = data && data.age_ms >= 0 ? `${data.age_ms} ms${connected ? "" : " (stale)"}` : "—";
+    $("raw").textContent = data?.status ? JSON.stringify(data.status, null, 2) : "No status received.";
+    const current = JSON.stringify({connected:!!connected, status:data?.status || null});
+    if (current !== previous) {
+      add(statusLog, `${new Date().toISOString()} ${current}`, 500);
+      previous = current;
+      showLog("status-log", statusLog, "No changes recorded.");
+    }
+  }
+  async function poll() {
+    try {
+      const response = await fetch("/api/controller/audio", {cache:"no-store",signal:AbortSignal.timeout(6000)});
+      if (!response.ok) throw new Error("Controller status unavailable");
+      render(await response.json());
+    } catch (_) { render(null); }
+    setTimeout(poll, 1000);
+  }
+  $("clear-status").addEventListener("click", () => { statusLog.length = 0; showLog("status-log",statusLog,"No changes recorded."); });
+  $("save-status").addEventListener("click", () => download("controller-uart-status.log",statusLog));
+  $("clear-player").addEventListener("click", () => { playerLog.length = 0; playerFragment = ""; showLog("player-log",playerLog,"No audio system log received."); });
+  $("save-player").addEventListener("click", () => download("audio-esp.log",playerFragment ? [...playerLog,playerFragment] : playerLog));
+  $("connect-log").addEventListener("click", () => {
+    try {
+      const input = $("player-host").value.trim();
+      if (!/^[a-zA-Z0-9._:-]+$/.test(input)) throw new Error("Enter only a hostname or IP address, optionally with a port.");
+      const target = new URL("http://" + input);
+      if (!target.hostname || target.username || target.password || target.pathname !== "/")
+        throw new Error("Invalid player address.");
+      const ws = new WebSocket("ws://" + target.host + "/ws/logs");
+      socket = ws; $("connect-log").disabled = true; $("disconnect-log").disabled = false;
+      $("log-state").textContent = "Connecting to audio ESP...";
+      ws.onopen = () => { if (socket === ws) $("log-state").textContent = "Audio ESP log connected."; };
+      ws.onmessage = event => {
+        const lines = (playerFragment + String(event.data)).split("\n");
+        playerFragment = lines.pop();
+        lines.filter(Boolean).forEach(line => add(playerLog,
+          line.replace(/\x1b\[[0-9;]*m/g,"").slice(0,2000), 1000));
+        if (playerFragment.length > 2000) {
+          add(playerLog, playerFragment.slice(0,2000), 1000); playerFragment = "";
+        }
+        showLog("player-log",playerFragment ? [...playerLog,playerFragment] : playerLog,"No audio system log received.");
+      };
+      ws.onerror = () => { if (socket === ws) $("log-state").textContent = "Audio log connection failed."; };
+      ws.onclose = () => {
+        if (socket !== ws) return;
+        if (playerFragment) {
+          add(playerLog, playerFragment.replace(/\x1b\[[0-9;]*m/g,""), 1000);
+          playerFragment = ""; showLog("player-log",playerLog,"No audio system log received.");
+        }
+        socket = null; $("connect-log").disabled = false; $("disconnect-log").disabled = true;
+        $("log-state").textContent = "Audio log disconnected.";
+      };
+    } catch (e) { $("log-state").textContent = e.message; }
+  });
+  $("disconnect-log").addEventListener("click", () => { if (socket) socket.close(); });
+  poll();
+})();
+</script>
+</body></html>

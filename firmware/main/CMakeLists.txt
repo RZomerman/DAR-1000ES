@@ -61,8 +61,19 @@ set( SRC_FILES
 # carries weak defaults for the optional entry points, so a backend only has
 # to implement what it actually supports.
 list(APPEND SRC_FILES "audio/audio_output_common.c")
-if(CONFIG_SONY_UART_LINK)
+if(CONFIG_SONY_SPLIT_CONTROLLER)
+    list(APPEND SRC_FILES "sony_split_controller.c" "sony_controller_io.c"
+         "sony_controller_menu.c" "sony_controller_radio.c" "sony_controller_check.c"
+         "sony_search_index.c" "sony_station_wire.c" "sony_startup.c")
+elseif(CONFIG_SONY_UART_LINK)
     list(APPEND SRC_FILES "sony_uart_link.c" "sony_uart_protocol.c")
+endif()
+if(CONFIG_SONY_AUDIO_PLAYER OR CONFIG_SONY_SPLIT_CONTROLLER)
+    list(APPEND SRC_FILES "sony_split_protocol.c")
+endif()
+if(CONFIG_SONY_AUDIO_PLAYER)
+    list(APPEND SRC_FILES "sony_audio_meter.c" "sony_audio_io.c" "sony_spectrum_dsp.c"
+         "sony_startup_sound.c")
 endif()
 if(CONFIG_SONY_SCREEN_BENCH)
     list(APPEND SRC_FILES "sony_screen.c")
@@ -83,6 +94,9 @@ endif()
 if(CONFIG_AUDIO_OUTPUT_SPDIF)
     list(APPEND SRC_FILES "audio/audio_output_spdif.c")
     list(APPEND SRC_FILES "audio/spdif_encoder_checks.cpp")
+    if(CONFIG_SONY_I2S_MIRROR)
+        list(APPEND SRC_FILES "audio/sony_pcm_resample.c")
+    endif()
 elseif(CONFIG_AUDIO_OUTPUT_USB)
     list(APPEND SRC_FILES "audio/audio_output_usb.c")
 else()
@@ -153,6 +167,11 @@ idf_component_register(
     PRIV_REQUIRES ${DEPS}
     EMBED_FILES ${SCREEN_EMBED_FILES}
 )
+
+if(CONFIG_SONY_SPLIT_CONTROLLER)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=gdma_link_mount_buffers" "-Wl,--wrap=abort")
+endif()
 
 # Enable function wrapping for abort() to intercept panics and mute GPIO
 if(CONFIG_BOARD_SQUEEZEAMP_COMMON)

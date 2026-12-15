@@ -1,5 +1,58 @@
 # Keypad mapping observations
 
+## Split controller observations
+
+On the current split controller, individually pressed buttons produced
+clean press/release pairs with this wiring:
+
+| Button | TCA8418 position | Code |
+| --- | --- | ---: |
+| DISPLAY MODE | R2-C0 | 21 |
+| CHECK | R5-C3 | 54 |
+| MEMORY | R2-C7 | 28 |
+| Preset 1 | R3-C3 | 34 |
+| Preset 5 | R3-C7 | 38 |
+| Preset 8 | R3-C4 | 35 |
+| Preset 9 | R4-C3 | 44 |
+| NEWS | R0-C3 | 4 |
+| VARIED | R1-C3 | 14 |
+| DIRECT | R5-C2 | 53 |
+| LNC | R5-C1 | 52 |
+| FINE - | R5-C5 | 56 |
+| FINE + | R5-C6 | 57 |
+
+These observations match the older map below with the rows rotated by three
+and columns C0-C7 reversed. The split-controller firmware applies that
+transformation; old C8 assignments are treated as the original C3 after the
+bench rewire. Positions for all other buttons remain inferred, not physically
+verified on the split controller. The standalone firmware keeps its old map.
+
+With the corrected split firmware, DISPLAY MODE changed the live display mode,
+including after reboot. Preset 5 generated the expected Preset 5 and Unassigned
+frames. The audio link was disconnected, so station selection on the audio ESP
+was not tested. With the user's confirmation of an isolated matrix, 6x9
+physical keypad scanning is configured to start at boot.
+
+Split-controller browsing is installed. With the display outputs isolated,
+virtual DIRECT, BLOCK, MEMORY, LNC, category, FINE, country, and standby
+were exercised; the remaining inferred physical mappings still need individual
+verification. DIRECT opens name entry; BLOCK moves six available characters
+and FINE moves one; MEMORY commits the character. LNC opens matches; hold
+DIRECT for one second to select one. UNDEFINED opens countries, BLOCK moves,
+and MEMORY applies the country. Category buttons select matching stations.
+Hold MEMORY while a radio station is actually playing, then choose a preset;
+MEMORY confirms overwriting an occupied slot. MHz/CLEAR returns or cancels.
+Preset saving requires a current audio-player status with a station URL; it
+does not save AirPlay or stale/disconnected audio. Category results are
+limited to the first 100 and marked `~` when potentially incomplete.
+MONO MODE and PROGRAM are unassigned in the public build. Virtual POWER requests standby:
+playback stops and the display blanks without changing the relay or mute
+outputs; pressing it again resumes radio and the live display.
+CHECK shows UART status, controller IP, audio IP, audio Wi-Fi name and signal
+strength in sequence. Another front-panel action dismisses the sequence.
+
+## Earlier bench observations
+
 2026-11-14: The isolated passive matrix was scanned with a TCA8418 configured
 for rows R0-R5 and columns C0-C7. Row and column numbers are zero-based.
 In the latest full run, buttons were pressed individually in the order shown.
@@ -125,9 +178,11 @@ Display Mode was tested twice under 6x9 scanning and produced two clean
 R5-C7 press/release pairs. With confirmed matrix scanning enabled, a short
 press starts Now Playing when stopped, cycles modes, then stops at OFF;
 a long press cycles DIM once while held, when a radio scan is running.
+The DIM cycle is 0%, 1%, 1.4%, and 1.8% per-grid duty; 0% blanks
+the display without stopping the scan, so another long press restores light.
 CHECK was subsequently confirmed twice at R2-C4 (code 25). It manually starts
 Stereo VU only when stopped, restoring brightness from before OFF (initially
-1.2% after reboot). Press CHECK only with Sony powered,
+1% after reboot). Press CHECK only with Sony powered,
 original drivers isolated and AHCT outputs ready; software cannot sense these
 conditions. It does nothing to a running scan or a non-AHCT pin profile.
 The same hardware readiness is required before starting with Display Mode.

@@ -2,16 +2,34 @@
 
 Internet-radio sound interface, and control logic
 
-> **Measured update, 2026-11-04:** [Audio control findings and next-step plan](07-audio-control-findings-and-plan.md)
-> documents ATT/SHIFT/LATCH/INIT captures. Startup includes two **16-clock**
-> LATCH windows, not the previously hypothesized 12-clock transfer. The
-> LSB-first interpretations are `0x442C` and `0x0400`; command meanings,
-> voltage compatibility and working audio remain unverified. INIT and the
-> other controls were on different ESP boards in that bench session.
-> The GPIO tables below are design proposals, not the current display
-> harness pinout. Use [chapter 7](07-audio-control-findings-and-plan.md) for
-> audio evidence and [chapter 8](08-esp-display-driver-specification.md) for
-> the independently confirmed display controls.
+> **Measured update:** IC501 and IC601 produce clean analogue audio with
+> 32 kHz left-justified PCM and the tested `0x442C`, `0x0400` control sequence.
+> See [chapter 7](07-audio-control-findings-and-plan.md) for measurements and
+> limitations. The older single-ESP GPIO tables below are historical proposals;
+> use the split-player mapping immediately below for the current firmware.
+
+## Measured split-player interface
+
+| Audio ESP GPIO | Connection | Function |
+|---|---|---|
+| 4 / 5 / 6 | IC501 ATT / SHIFT / LATCH | Filter control |
+| 7 | IC501 INIT | Filter initialization command |
+| 17 / 8 / 18 | IC501 BCKI / LRCKI / DATAI | 16-bit stereo PCM |
+| 15 / 16 | U7 / U6 enables | Audio interface buffers |
+
+The Sony generates MCLK; the ESP does not drive it. IC601 pin 40 `512FSO`
+connects via R671 to IC501 pin 17 `MCLK`. With 32 kHz input, a 10x scope
+probe measured 16.3841 MHz at MCLK and 32,000.2 Hz LRCK, nearly 512:1.
+IC501 input BCK was 1.02401 MHz, with 16 rising edges per LRCK half-cycle.
+IC501 outputs LRCKO on pin 22 at about 256.002 kHz and BCKO on pin 19 at
+8.19205 MHz; these feed IC601 pins 36 and 39. IC501 DL/DR pins 20/21 feed
+IC601 DLI/DRI pins 38/37 through the respective 470-ohm series resistors.
+These are measurements in this receiver, not a complete chip specification.
+
+The audio player starts clocks and silence, raises INIT, then sends the two
+observed 16-bit control words. This assumes the Sony and audio ESP power up
+together; there is no independent Sony power-good sensing or hardware
+interlock. Do not power the ESP separately while the Sony is unpowered.
 
 ## Original audio architecture
 
@@ -65,8 +83,10 @@ attenuation hypothesis, with 0x400 representing 0 dB and 0x000 silence.
 That is not a validated CXD2560M command specification. The measured Sony
 startup has two 16-clock transfers with LATCH HIGH during shifting and falling
 afterward. Rising-edge data interpreted LSB-first gives `0x442C` then `0x0400`.
-The latter matches the candidate value, but no attenuation response has been
-confirmed. INIT rises earlier in startup and remains HIGH. Use the measured
+The latter is the tested full-relative-level setting; after `0x442C`, `0x0200`
+approximately halves the analogue amplitude. These observations do not prove
+the meaning of every bit or an absolute 0 dB setting. INIT rises earlier in
+startup and remains HIGH. Use the measured
 findings and verification gates in the linked plan, not the old 12-bit replay
 proposal or a guessed INIT pulse sequence.
 
@@ -187,7 +207,7 @@ implementing this table; do not combine it with another profile's GPIO map.
 | Strong deduction  | ATT, SHIFT and LATCH on IC501 form a serial attenuation/control interface similar to the documented CXD1244S implementation.  |
 | Measured  | Startup contains two 16-clock LATCH HIGH windows; rising-edge ATT data interpreted LSB-first gives 0x442C and 0x0400. Command meanings and specified sampling edge remain unverified. |
 | Unverified  | The CXD2560M reliably recognises 3.3 V ESP32 outputs as logic high.  |
-| Unverified  | The exact PCM format, sample rate, bit alignment and required MCLK ratio accepted by IC501 in this receiver.  |
+| Measured  | 32 kHz, 16-bit stereo left-justified input produced clean CH1 analogue output with the tested controls; MCLK was nearly 512 times LRCK. Other formats, rates and long-term clock locking remain unverified. |
 
  
 

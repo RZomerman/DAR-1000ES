@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/favicon.ico?v=es1" type="image/x-icon">
+<title>DAR-1000ES Controller</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf8f2;color:#1b1814;font:16px/1.5 "Helvetica Neue",Arial,sans-serif}
+.mast{display:flex;align-items:center;gap:24px;padding:16px 4%;background:#221f1c;color:#f5f0e2;border-bottom:1px solid #aa9564}
+.brand{font:700 29px Georgia,serif;letter-spacing:.16em}.identity{padding-left:20px;border-left:1px solid #867652;color:#d5c59d;font-size:11px;letter-spacing:.2em;text-transform:uppercase}
+.identity em{display:block;font:italic 14px Georgia,serif;letter-spacing:0;text-transform:none;color:#c8bda7}
+nav{margin-left:auto;display:flex;flex-wrap:wrap;gap:20px}nav a{color:#e4dac3;text-decoration:none;text-transform:uppercase;font-size:11px;letter-spacing:.18em}
+main{max-width:1420px;margin:auto;padding:52px 4% 80px}h1{font-size:42px;font-weight:400;border-bottom:1px solid;padding-bottom:18px;margin:0 0 30px}
+h1 em{display:block;color:#a58a4e;font:italic 20px Georgia,serif}h2{font-weight:400;letter-spacing:.04em}
+.card{background:#fff;border:1px solid #e5dfd1;padding:24px;margin-top:24px}.muted{color:#716b60}.warning{border-left:4px solid #a58a4e;padding:10px 16px;background:#f5f1e7}
+a{color:#806b3c}button,input{font:inherit}button{background:#f5f1e7;border:1px solid #a79c87;color:#1b1814;padding:9px 13px;cursor:pointer}
+button:hover{background:#eee5d1}button[aria-pressed=true],button.primary{background:#211d19;color:#fff;border-color:#211d19}button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:3px solid #a58a4e;outline-offset:2px}.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.row input{width:auto}.badge{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#806b3c}
+.chassis{padding:22px;background:linear-gradient(145deg,#292825,#111 55%,#292825);border-left:14px solid #46302a;border-right:14px solid #46302a;box-shadow:0 16px 35px #554b3435;overflow-x:auto}
+.chassis-inner{min-width:920px}.chassis-head{display:flex;justify-content:space-between;color:#e3ddcf;font-weight:700;letter-spacing:.12em;font-size:13px;margin-bottom:12px}
+.glass{background:#071713;border:8px solid #191a18;padding:8px;overflow:hidden}.glass canvas{width:100%;height:auto;display:block}
+.indicators{display:flex;flex-wrap:wrap;gap:8px;background:#071713;color:#a8ffd1;padding:0 14px 8px;font:12px monospace;min-height:26px}
+.panel{display:grid;grid-template-columns:1fr 2.8fr 1.15fr 2.8fr 1fr;gap:12px;align-items:end;margin-top:14px}
+.panel-group{display:grid;gap:4px}.panel-group.category,.panel-group.presets{grid-template-columns:repeat(6,minmax(0,1fr))}.panel-group.middle,.panel-group.right{grid-template-columns:repeat(2,minmax(0,1fr))}
+.panel-group .group-label{grid-column:1/-1;color:#b8b2a7;text-align:center;font-size:9px;letter-spacing:.1em}
+.panel-group button{background:#292825;color:#f0eee7;border:1px solid #080808;padding:7px 1px;font-size:9px;min-height:31px;touch-action:none}
+.panel-group button.pressed{background:#685d45;box-shadow:inset 0 2px 6px #000}.panel-group button:disabled{opacity:.35}
+.io-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.io{border:1px solid #e5dfd1;padding:14px}.io strong{display:block;margin-bottom:8px}.io .row{gap:6px}.io small{display:block;margin-top:8px;color:#716b60}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}#notice{color:#a5332a;min-height:1.5em}
+@media(max-width:760px){.mast{flex-wrap:wrap;gap:12px}nav{width:100%;margin:0}.identity{margin-left:auto}main{padding:36px 5% 60px}h1{font-size:34px}.io-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:400px){.io-grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="mast"><span class="brand">SONY</span><span class="identity">Extremely High Standard<em>DAR-1000ES Controller</em></span>
+<nav aria-label="Main navigation"><a href="/">Overview</a><a href="/now-playing">Now playing diagnostics</a><a href="/settings">Settings</a></nav></header>
+<main>
+<h1><em>Front panel &amp; hardware</em>Controller overview</h1>
+<p id="connection" class="badge">Connecting to the controller...</p>
+<div class="chassis">
+ <div class="chassis-inner">
+ <div class="chassis-head"><span>SONY &nbsp; DAR-1000ES</span><span>CONTROLLER / DIAGNOSTICS</span></div>
+ <div class="glass"><canvas id="display" width="1320" height="160" role="img" aria-label="Live 22-character display preview"></canvas>
+  <div id="indicators" class="indicators">Preview off</div></div>
+ <div id="keys" class="panel" aria-label="Virtual front-panel buttons">
+  <div id="keys-left" class="panel-group"><span class="group-label">POWER / PROGRAM</span></div>
+  <div id="keys-category" class="panel-group category"><span class="group-label">PROGRAMME TYPE / BALANCE</span></div>
+  <div id="keys-middle" class="panel-group middle"><span class="group-label">MEMORY / BLOCK</span></div>
+  <div id="keys-presets" class="panel-group presets"><span class="group-label">PRESETS</span></div>
+  <div id="keys-right" class="panel-group right"><span class="group-label">DIRECT / FINE TUNING</span></div>
+ </div></div>
+</div>
+<section class="card">
+ <div class="row"><button id="live" type="button" class="primary" disabled>Start live preview</button>
+  <span id="display-state" class="badge">Checking display...</span></div>
+ <p class="muted">Live renders the controller's actual queued display words, not measured Sony pixels. It runs the ESP scan with U3/U4 disabled; starting it turns off any manually enabled U3/U4. Unmapped indicators and red digits are not guessed.</p>
+ <label><input id="isolation" type="checkbox"> I understand that virtual keys control the connected unit.</label>
+ <div class="row"><button id="arm" type="button" disabled>Arm virtual buttons</button><span id="key-state" class="muted">Virtual buttons disarmed.</span></div>
+ <p class="muted">Virtual and physical keys can be used while the display is running. Hold DIRECT to play a selected station, MEMORY to save the current station, or DISPLAY MODE for DIM. Virtual input stops after a lost heartbeat.</p>
+ <details><summary>Queued display words</summary><pre id="words">No frame.</pre></details>
+ <p><a href="/screen">Advanced display and timing laboratory</a> &middot; <a href="/keypad">Keypad diagnostics</a></p>
+</section>
+<section class="card">
+ <h2>Manual hardware controls</h2>
+ <p class="warning"><strong>Diagnostic commands only.</strong> Enable outputs only after verifying isolation, supply and signal levels. Values are commands, not measured voltages. These controls are unauthenticated over HTTP. A.MUTE, RELAY and D.MUTE follow playback automatically; manual changes can be overridden. Reboot commands U2/U3/U4 disabled and sets control inputs LOW; external bias and hardware blanking are required for reset and faults.</p>
+ <label><input type="checkbox" id="hardware-confirm"> I understand that enabling a buffer or setting a signal HIGH can drive connected hardware.</label>
+ <div class="io-grid">
+  <div class="io"><strong>U2 /OE &middot; GPIO11</strong><div class="row"><button data-signal="u2" data-value="false">Disabled</button><button data-signal="u2" data-value="true">Enabled</button></div><small>Enabling requires all control signals LOW. Disabling also sets them LOW.</small></div>
+  <div class="io"><strong>U3 /OE &middot; GPIO10</strong><div class="row"><button data-signal="u3" data-value="false">Disabled</button><button data-signal="u3" data-value="true">Enabled</button></div><small>Grid interface; unavailable during a scan.</small></div>
+  <div class="io"><strong>U4 /OE &middot; GPIO9</strong><div class="row"><button data-signal="u4" data-value="false">Disabled</button><button data-signal="u4" data-value="true">Enabled</button></div><small>Segment interface; unavailable during a scan.</small></div>
+  <div class="io"><strong>A.MUTE &middot; GPIO4</strong><div class="row"><button data-signal="a_mute" data-value="false">LOW</button><button data-signal="a_mute" data-value="true">HIGH</button></div><small>Manual until reboot or U2 disable; HIGH requires U2 enabled.</small></div>
+  <div class="io"><strong>D.MUTE &middot; GPIO6</strong><div class="row"><button data-signal="d_mute" data-value="false">LOW</button><button data-signal="d_mute" data-value="true">HIGH</button></div><small>Playback automatically overrides manual commands.</small></div>
+  <div class="io"><strong>RELAY &middot; GPIO5</strong><div class="row"><button data-signal="relay" data-value="false">LOW / OFF</button><button data-signal="relay" data-value="true">HIGH</button></div><small>Manual until reboot or U2 disable; HIGH requires U2. Verify relay wiring first.</small></div>
+ </div>
+ <p id="notice" role="alert"></p>
+</section>
+</main>
+<script src="/front-panel.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const buttons = [...document.querySelectorAll("[data-signal]")];
+  let screen = null, io = null, keypad = null, busy = false, keyBusy = false;
+  let requestTail = Promise.resolve(), lastKeepalive = 0;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const error = e => { $("notice").textContent = e.message; };
+  async function json(path, body) {
+    const response = await fetch(path, {cache:"no-store", signal:AbortSignal.timeout(6000),
+      ...(body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {})});
+    if (!response.ok) throw new Error(await response.text() || "Request failed");
+    return response.json();
+  }
+  function keyRequest(body) {
+    const run = () => json("/api/keypad", body);
+    const result = requestTail.then(run);
+    requestTail = result.catch(() => {});
+    return result;
+  }
+  const inputs = new SonyFrontPanel.Inputs(keyRequest, sleep, () => performance.now());
+  const groups = {
+    left:["POWER","DISPLAY MODE","PROGRAM","CHECK"],
+    category:["NEWS","AFFAIRS","INFO","SPORT","EDUCATE","DRAMA","CULTURE","SCIENCE",
+      "VARIED","POP M","ROCK M","M.O.R. M","MUSIC","SPEECH","LIGHT M","CLASSICS","OTHER M","UNDEFINED"],
+    middle:["MEMORY","BLOCK -","BLOCK +"],
+    presets:[...Array.from({length:16}, (_,i) => String(i+1)),"MHz/CLEAR","MONO MODE"],
+    right:["DIRECT","LNC","FINE -","FINE +"]
+  };
+  const keyButtons = Object.entries(groups).flatMap(([group,names]) => names.map(name => {
+    const button = document.createElement("button");
+    button.type = "button"; button.textContent = name; button.dataset.key = name; button.disabled = true;
+    const down = () => {
+      if (name === "POWER") {
+        if (!inputs.session) return false;
+        keyRequest({virtual_power:true, session:inputs.session}).then(state => {
+          keypad = state; render();
+        }).catch(error);
+        return true;
+      }
+      const item = keypad?.bindings?.find(binding => binding.name === name && binding.action);
+      if (!item || !inputs.down(item.code)) return false;
+      button.classList.add("pressed"); inputs.held.ready.catch(error); return true;
+    };
+    const up = cancel => {
+      const item = keypad?.bindings?.find(binding => binding.name === name);
+      if (inputs.held?.code !== item?.code) return;
+      button.classList.remove("pressed"); inputs.up(cancel).catch(error);
+    };
+    button.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      event.preventDefault(); if (down()) button.setPointerCapture(event.pointerId);
+    });
+    button.addEventListener("pointerup", () => up(false));
+    button.addEventListener("pointercancel", () => up(true));
+    button.addEventListener("lostpointercapture", () => { if (!inputs.held?.releasing) up(true); });
+    button.addEventListener("keydown", event => {
+      if (!["Enter"," "].includes(event.key)) return;
+      event.preventDefault(); if (!event.repeat) down();
+    });
+    button.addEventListener("keyup", event => { if (["Enter"," "].includes(event.key)) { event.preventDefault(); up(false); } });
+    button.addEventListener("click", event => { if (event.detail === 0 && down()) up(false); });
+    $("keys-" + group).appendChild(button); return button;
+  }));
+  const indicators = [["MEMORY",25,0x02n],["MONO 1",24,0x08n],["MONO 2",24,0x04n],
+    ["RIGHT MONO",24,0x800n],["PROGRAM 1",24,0x80n],["PROGRAM 2",24,0x40n],
+    ["PROGRAM 3",24,0x20n],["CABLE",23,0x01n],["SATELLITE",23,0x02n],
+    ["LNC OFF",23,0x08n],["LNC A",23,0x10n],["LNC B",23,0x20n]];
+  function render() {
+    const valid = !!screen?.output_frame_valid && Array.isArray(screen.output_words) && screen.output_words.length === 26;
+    let words = Array(26).fill(0n);
+    if (valid) { try { words = screen.output_words.map(word => BigInt("0x"+word)); } catch (_) {} }
+    SonyFrontPanel.draw($("display"), words, valid ?
+      `QUEUED FRAME  ${screen.display_mode_label || ""}  ${(100*(screen.timing_grid_duty || 0)).toFixed(3)}%` : "PREVIEW OFF");
+    const lit = indicators.filter(([,slot,mask]) => (words[slot] & mask) !== 0n).map(([name]) => name);
+    $("indicators").textContent = valid ? (lit.join("   ") || "No mapped indicators lit") : "Preview off";
+    $("words").textContent = valid ? words.map((word,i) => `Slot ${i}: ${word.toString(16).padStart(10,"0")}`).join("\n") : "No frame.";
+    $("display-state").textContent = !screen ? "Display state unknown" : screen.running ?
+      (screen.preview_only ? (screen.display_buffers_enabled === false ?
+        "LIVE PREVIEW / U3 & U4 commanded disabled" : "PREVIEW STARTING / buffer state unknown") :
+        "Hardware scan active — use timing laboratory to stop") : "Preview stopped";
+    $("live").textContent = screen?.running && screen.preview_only ? "Stop live preview" : "Start live preview";
+    $("live").disabled = busy || !screen || (screen.running && !screen.preview_only);
+    buttons.forEach(button => {
+      const name = button.dataset.signal, value = button.dataset.value === "true";
+      const known = typeof io?.[name] === "boolean";
+      button.setAttribute("aria-pressed", String(known && io[name] === value));
+      button.disabled = busy || !io || (value && !known) ||
+        ((name === "u3" || name === "u4") && (!screen || io.display_running || !!screen.running));
+    });
+    $("arm").disabled = keyBusy || !keypad;
+    $("arm").textContent = inputs.session ? "Disarm virtual buttons" : "Arm virtual buttons";
+    $("key-state").textContent = (keypad?.standby_requested ? "Standby requested. " : "") +
+      (inputs.session ? "Virtual input armed; supported buttons send real key events." : "Virtual buttons disarmed.");
+    keyButtons.forEach(button => {
+      const binding = keypad?.bindings?.find(item => item.name === button.dataset.key);
+      const power = button.dataset.key === "POWER";
+      button.disabled = keyBusy || !inputs.session || (!power && (keypad?.standby_requested || !binding?.action));
+      button.title = power ? "Toggle standby" : !binding ? "Physical key mapping unavailable" : !binding.action ? "Not implemented" : "Real firmware key action";
+    });
+  }
+  $("live").addEventListener("click", async () => {
+    if (busy || !screen) return;
+    busy = true; $("notice").textContent = ""; render();
+    try {
+      const timing={setup_ns:500,clock_low_ns:1000,clock_high_ns:1000,strobe_ns:5000,
+        latch_guard_ns:10000,blank_before_ns:10000,blank_after_ns:10000,on_ns:93625,
+        off_ns:68875,pulses:1,hold:0,slot:0,pair:0,alternate_ms:0,alternate_blank_steps:0};
+      screen = await json("/api/screen", screen.running && screen.preview_only ? {sample:"stop"} :
+        {sample:"Timing",preview_only:true,now_playing:true,display_mode:"now_playing",
+          visualization:"now_playing",words:Array(26).fill("0000000000"),timing});
+    } catch (e) { error(e); }
+    finally { busy = false; render(); }
+  });
+  buttons.forEach(button => button.addEventListener("click", async () => {
+    if (busy) return;
+    const value = button.dataset.value === "true";
+    if (value && !$("hardware-confirm").checked) { error(new Error("Confirm the hardware warning before enabling or setting HIGH.")); return; }
+    busy = true; $("notice").textContent = ""; render();
+    try { io = await json("/api/controller/io", {signal:button.dataset.signal,value,confirmed:$("hardware-confirm").checked}); }
+    catch (e) { error(e); io = null; }
+    finally { busy = false; render(); }
+  }));
+  $("arm").addEventListener("click", async () => {
+    if (keyBusy) return;
+    keyBusy = true; $("notice").textContent = ""; render();
+    try {
+      if (inputs.session) { await inputs.up(true); await inputs.disarm(); }
+      else await inputs.arm($("isolation").checked, true);
+    } catch (e) { error(e); }
+    finally { keyBusy = false; render(); }
+  });
+  window.addEventListener("blur", () => {
+    keyButtons.forEach(button => button.classList.remove("pressed"));
+    inputs.up(true).catch(error);
+  });
+  async function refresh() {
+    const results = await Promise.allSettled([json("/api/screen"),json("/api/controller/io"),
+      json("/api/controller/audio"),keyRequest()]);
+    screen = results[0].status === "fulfilled" ? results[0].value : null;
+    io = results[1].status === "fulfilled" ? results[1].value : null;
+    const audio = results[2].status === "fulfilled" ? results[2].value : null;
+    keypad = results[3].status === "fulfilled" ? results[3].value : null;
+    $("connection").textContent = !audio ? "Audio link status unavailable" : audio.connected ?
+      `Audio link online · ${audio.status?.airplay ? "AirPlay" : "Radio"} · ${audio.status?.playing ? "playing" : "not playing"}` :
+      "Audio link offline · playback state unknown";
+    if (inputs.session && keypad && (!keypad.virtual_enabled || keypad.virtual_session !== inputs.session)) {
+      inputs.session = 0; inputs.held = null;
+      $("notice").textContent = "Virtual input session ended; arm it again.";
+    }
+    if (inputs.session && performance.now() - lastKeepalive >= 1800) {
+      try { await inputs.keepalive(); lastKeepalive = performance.now(); }
+      catch (e) { error(e); }
+    }
+    render(); setTimeout(refresh, 800);
+  }
+  render(); refresh();
+})();
+</script>
+</body></html>

@@ -20,6 +20,9 @@
 #include "audio_output.h"
 #include "audio_receiver.h"
 #include "audio_stream.h"
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+#include "radio.h"
+#endif
 #ifdef CONFIG_BT_A2DP_ENABLE
 #include "dac.h"
 #endif
@@ -1611,11 +1614,16 @@ static void handle_set_parameter(int socket, rtsp_conn_t *conn,
   } else if (strstr(req->content_type, "image/jpeg") ||
              strstr(req->content_type, "image/png")) {
 #ifdef CONFIG_ENABLE_AIRPLAY_ARTWORK
-    // Artwork - log and flag in metadata
-    ESP_LOGI(TAG, "Received artwork: %s (%zu bytes)", req->content_type,
-             body_len);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    if (radio_airplay_artwork(body, body_len,
+                              strstr(req->content_type, "image/png") != NULL)) {
+      event_data.metadata.has_artwork = true;
+      has_metadata = true;
+    }
+#else
     event_data.metadata.has_artwork = true;
     has_metadata = true;
+#endif
 #else
     // Artwork reception disabled — ignore it.  The md txt record already asks
     // senders not to transmit cover art, but some send it regardless.

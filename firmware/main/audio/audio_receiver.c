@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +28,7 @@
 static const char *TAG = "audio_recv";
 
 static audio_receiver_state_t receiver = {0};
+static atomic_bool receiver_initialized;
 
 static void audio_receiver_reset_stats(void) {
   memset(&receiver.stats, 0, sizeof(receiver.stats));
@@ -127,6 +129,7 @@ esp_err_t audio_receiver_init(void) {
 
   audio_receiver_reset_blocks();
 
+  atomic_store(&receiver_initialized, true);
   return ESP_OK;
 }
 
@@ -564,6 +567,10 @@ void audio_receiver_get_stats(audio_stats_t *stats) {
 
 void audio_receiver_get_diagnostics(audio_diagnostics_t *diagnostics) {
   if (!diagnostics) {
+    return;
+  }
+  if (!atomic_load(&receiver_initialized)) {
+    memset(diagnostics, 0, sizeof(*diagnostics));
     return;
   }
   audio_receiver_get_stats(&diagnostics->stats);

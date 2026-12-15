@@ -4,7 +4,9 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -13,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "rtsp_conn.h"
@@ -47,12 +50,31 @@ typedef struct {
   rtsp_conn_t *conn;
   TaskHandle_t task;
   int socket;
+  size_t discard_remaining;
   volatile bool should_stop;
   volatile bool is_old; // Marked as old client being killed
 } client_slot_t;
 
 static client_slot_t clients[2] = {0}; // Current and old
 static int current_slot = 0;
+static SemaphoreHandle_t client_lock;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+static atomic_bool standby;
+
+void rtsp_server_set_standby(bool enabled) {
+  atomic_store(&standby, enabled);
+  if (!enabled || !client_lock) return;
+  xSemaphoreTake(client_lock, portMAX_DELAY);
+  for (unsigned i = 0; i < 2; ++i) {
+    if (clients[i].task) {
+      clients[i].should_stop = true;
+      if (clients[i].socket >= 0)
+        shutdown(clients[i].socket, SHUT_RDWR);
+    }
+  }
+  xSemaphoreGive(client_lock);
+}
+#endif
 
 // Flag set by the play/pause button to tell the grace period loop
 // to send a DACP resume command and keep waiting for reconnect.
@@ -101,6 +123,13 @@ static uint8_t *grow_buffer(uint8_t *old_buf, size_t old_size, size_t new_size,
 static void process_rtsp_buffer(client_slot_t *slot, uint8_t *buffer,
                                 size_t *buf_len) {
   while (*buf_len > 0 && !slot->should_stop) {
+    if (slot->discard_remaining) {
+      size_t drop = *buf_len < slot->discard_remaining ? *buf_len : slot->discard_remaining;
+      memmove(buffer, buffer + drop, *buf_len - drop);
+      *buf_len -= drop;
+      slot->discard_remaining -= drop;
+      continue;
+    }
     const uint8_t *header_end = rtsp_find_header_end(buffer, *buf_len);
     if (!header_end) {
       break;
@@ -122,6 +151,21 @@ static void process_rtsp_buffer(client_slot_t *slot, uint8_t *buffer,
 
     size_t total_len = header_len + (size_t)content_len;
     if (total_len > RTSP_BUFFER_LARGE || *buf_len < total_len) {
+      if (total_len > RTSP_BUFFER_LARGE) {
+        rtsp_request_t request;
+        if (rtsp_request_parse((const uint8_t *)header_str, header_len, &request) == 0 &&
+            !strcmp(request.method, "SET_PARAMETER") &&
+            !strncasecmp(request.content_type, "image/", 6)) {
+          ESP_LOGW(TAG, "AirPlay artwork skipped: %u bytes exceeds RTSP limit",
+                   (unsigned)content_len);
+          rtsp_dispatch(slot->socket, slot->conn, (const uint8_t *)header_str, header_len);
+          memmove(buffer, buffer + header_len, *buf_len - header_len);
+          *buf_len -= header_len;
+          slot->discard_remaining = (size_t)content_len;
+          free(header_str);
+          continue;
+        }
+      }
       free(header_str);
       if (total_len > RTSP_BUFFER_LARGE) {
         *buf_len = 0;
@@ -153,9 +197,11 @@ static void client_task(void *pvParameters) {
   rtsp_conn_t *conn = rtsp_conn_create();
   if (!conn) {
     ESP_LOGE(TAG, "Failed to create connection state");
+    xSemaphoreTake(client_lock, portMAX_DELAY);
     close(slot->socket);
     slot->socket = -1;
     slot->task = NULL;
+    xSemaphoreGive(client_lock);
     vTaskDelete(NULL);
     return;
   }
@@ -180,10 +226,12 @@ static void client_task(void *pvParameters) {
   if (!buffer) {
     ESP_LOGE(TAG, "Failed to allocate buffer");
     rtsp_conn_free(conn);
+    xSemaphoreTake(client_lock, portMAX_DELAY);
     slot->conn = NULL;
     close(slot->socket);
     slot->socket = -1;
     slot->task = NULL;
+    xSemaphoreGive(client_lock);
     vTaskDelete(NULL);
     return;
   }
@@ -264,8 +312,10 @@ static void client_task(void *pvParameters) {
 cleanup:
   ESP_LOGI(TAG, "Client slot %d disconnected", slot_idx);
   free(buffer);
+  xSemaphoreTake(client_lock, portMAX_DELAY);
   close(slot->socket);
   slot->socket = -1;
+  xSemaphoreGive(client_lock);
 
   // A replaced client must not stop the new session or release its output.
   if (!slot->is_old) {
@@ -374,31 +424,49 @@ cleanup:
   rtsp_conn_cleanup(conn);
   rtsp_conn_free(conn);
 
+  xSemaphoreTake(client_lock, portMAX_DELAY);
   slot->conn = NULL;
   slot->socket = -1;
   slot->task = NULL;
   slot->should_stop = false;
   slot->is_old = false;
+  xSemaphoreGive(client_lock);
 
   vTaskDelete(NULL);
 }
 
 // Signal old client to stop (non-blocking)
-static void signal_old_client_stop(int old_slot) {
+static bool signal_client_stop(int old_slot, bool replaced) {
+  xSemaphoreTake(client_lock, portMAX_DELAY);
   client_slot_t *old = &clients[old_slot];
   if (old->task == NULL) {
-    return;
+    xSemaphoreGive(client_lock);
+    return false;
   }
 
-  ESP_LOGI(TAG, "Signaling old client to stop");
-  old->is_old = true;
+  if (replaced) old->is_old = true;
   old->should_stop = true;
 
   // Shutdown socket to unblock recv
   if (old->socket >= 0) {
     shutdown(old->socket, SHUT_RDWR);
   }
-  // Task will clean itself up
+  xSemaphoreGive(client_lock);
+  return true;
+}
+
+bool rtsp_server_disconnect_client(void) {
+  if (!client_lock) return false;
+  xSemaphoreTake(client_lock, portMAX_DELAY);
+  int slot = current_slot;
+  client_slot_t *client = &clients[slot];
+  bool active = client->task && !client->is_old;
+  if (active) {
+    client->should_stop = true;
+    if (client->socket >= 0) shutdown(client->socket, SHUT_RDWR);
+  }
+  xSemaphoreGive(client_lock);
+  return active;
 }
 
 static void server_task(void *pvParameters) {
@@ -410,6 +478,7 @@ static void server_task(void *pvParameters) {
   // Initialize slots
   for (int i = 0; i < 2; i++) {
     clients[i].socket = -1;
+    clients[i].discard_remaining = 0;
     clients[i].conn = NULL;
     clients[i].task = NULL;
     clients[i].should_stop = false;
@@ -472,10 +541,7 @@ static void server_task(void *pvParameters) {
     // If new slot still has a running task, wait for it to fully exit.
     // With static TCBs we MUST NOT reuse until the old task is deleted.
     if (clients[new_slot].task != NULL) {
-      clients[new_slot].should_stop = true;
-      if (clients[new_slot].socket >= 0) {
-        shutdown(clients[new_slot].socket, SHUT_RDWR);
-      }
+      signal_client_stop(new_slot, false);
       int timeout = 30; // 3 seconds max
       while (clients[new_slot].task != NULL && timeout > 0) {
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -488,10 +554,19 @@ static void server_task(void *pvParameters) {
       }
     }
     // Signal old client to stop (in background)
-    signal_old_client_stop(current_slot);
+    signal_client_stop(current_slot, true);
 
     // Setup new slot
+    xSemaphoreTake(client_lock, portMAX_DELAY);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    if (atomic_load(&standby)) {
+      xSemaphoreGive(client_lock);
+      close(new_socket);
+      continue;
+    }
+#endif
     clients[new_slot].socket = new_socket;
+    clients[new_slot].discard_remaining = 0;
     clients[new_slot].should_stop = false;
     clients[new_slot].is_old = false;
 
@@ -507,16 +582,12 @@ static void server_task(void *pvParameters) {
     } else {
       current_slot = new_slot;
     }
+    xSemaphoreGive(client_lock);
   }
 
   // Stop all clients
   for (int i = 0; i < 2; i++) {
-    if (clients[i].task != NULL) {
-      clients[i].should_stop = true;
-      if (clients[i].socket >= 0) {
-        shutdown(clients[i].socket, SHUT_RDWR);
-      }
-    }
+    signal_client_stop(i, false);
   }
 
   vTaskDelay(pdMS_TO_TICKS(500));
@@ -538,6 +609,10 @@ static bool rtsp_server_wait_for_task_stopped(int timeout_ticks) {
 }
 
 esp_err_t rtsp_server_start(void) {
+  if (!client_lock) {
+    client_lock = xSemaphoreCreateMutex();
+    if (!client_lock) return ESP_ERR_NO_MEM;
+  }
   if (server_task_handle != NULL) {
     if (server_running) {
       return ESP_ERR_INVALID_STATE;
