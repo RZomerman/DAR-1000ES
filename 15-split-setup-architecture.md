@@ -6,7 +6,7 @@ The target is two ESP32-S3 N16R8 development boards: a front-panel controller
 and an audio receiver. The controller must also support portable interface
 development without the Sony, keypad or audio ESP.
 
-Firmware `0.3.49-dev` adds `audio-player-s3` and `split-controller-s3`
+Firmware `0.3.50-dev` includes `audio-player-s3` and `split-controller-s3`
 profiles. Both profiles have been installed on their respective ESPs. With
 the Sony disconnected, the boards have exchanged status and presets over
 UART; the controller acknowledged network settings, restarted and connected
@@ -17,9 +17,12 @@ an earlier scan had missing segment clocks for an undetermined reason.
 These observations do not verify electrical margins or display operation.
 Radio playback is reported by the player. On 2026-12-13 the user reported
 audible audio with the settings recorded below; the precise listening path
-was not specified. Physical display operation remains unverified.
+was not specified. Display electrical margins remain unverified.
 S/PDIF DMA underrun observations have occurred; these counters alone do not
-establish audible quality.
+establish audible quality. On 2026-12-15 the user observed prompt, silent
+startup on a power cycle; a controlled channel change showed the commanded
+RELAY and D.MUTE levels remaining HIGH while A.MUTE changed. These commands
+are not measurements of the electrical levels at the Sony.
 
 The controller diagnostics pages and firmware are installed. With the Sony
 disconnected, manual output interlocks, preview-only scanning and virtual
@@ -90,13 +93,19 @@ heard audio. S/PDIF write errors were zero at the snapshot; the underrun
 counter had recorded events, without establishing whether they were audible.
 
 At controller boot U2 starts disabled and D.MUTE, A.MUTE and RELAY start
-LOW. Once current UART status indicates playback or the startup sound, the
-controller enables U2 with all three controls LOW, then commands RELAY,
-A.MUTE and D.MUTE HIGH in that order. On stop, standby, a new selection
-awaiting status, or a stale/lost link (3 seconds), it commands D.MUTE,
-A.MUTE and RELAY LOW in that order, leaving U2 unchanged. Manual commands
-may be overridden by this policy. U2's LOW-control interlock is retained;
-failed commands are logged and retried, with best-effort LOW cleanup.
+LOW. No sooner than one second after controller boot, a fresh status for the
+current selection reporting that the audio ESP's filter initialization
+succeeded allows U2 and then RELAY HIGH. D.MUTE goes HIGH while the audio
+status remains fresh and out of standby, and A.MUTE goes HIGH only for
+confirmed current playback. Channel selection or buffering lowers A.MUTE
+without toggling RELAY or D.MUTE. Standby and a stale/lost link (3 seconds)
+lower A.MUTE and D.MUTE, but RELAY remains HIGH once released, as requested;
+it goes LOW again at controller initialization or abort. Manual commands may
+be overridden by this policy. U2's LOW-control interlock is retained;
+failed commands are logged and retried, with best-effort mute cleanup.
+This intentionally no longer uses RELAY as protection for a lost link or
+standby. The filter-ready status reports software initialization, not
+measured Sony-side readiness.
 These are output commands; physical levels, mute polarities and relay behavior
 have not been independently measured.
 Do not interpret the playback observation as validation of relay operation,

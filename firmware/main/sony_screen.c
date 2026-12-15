@@ -90,7 +90,6 @@ static atomic_bool preview_only;
 static bool preview_start_requested;
 static bool startup_requested;
 static sony_startup_t startup;
-static bool startup_waiting;
 #endif
 static atomic_bool stop_requested;
 static atomic_uint completed_frames;
@@ -390,7 +389,7 @@ esp_err_t sony_screen_set_display_mode(sony_display_mode_t mode) {
   ready = radio_controls_ready();
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
   if (ready)
-    startup_waiting = startup.active = false;
+    startup.active = false;
 #endif
   if (ready && radio_display_mode != mode) {
     radio_display_mode = mode;
@@ -422,7 +421,7 @@ esp_err_t sony_screen_display_mode_press(bool long_press) {
   portENTER_CRITICAL(&frame_lock);
   if (radio_controls_ready()) {
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
-    startup_waiting = startup.active = false;
+    startup.active = false;
 #endif
     sony_timing_t timing = display_timing;
     if (sony_display_dim_next(&timing)) {
@@ -702,14 +701,10 @@ static void scan_task(void *unused) {
       bool overlay = false;
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
       overlay = follow_radio && menu_overlay_frame(frame);
-      if ((startup_waiting || startup.active) &&
+      if (startup.active &&
           (overlay || preset_overlay.active || !follow_radio || timing.hold ||
            timing.pair || atomic_load(&stop_requested)))
-        startup_waiting = startup.active = false;
-      if (!overlay && startup_waiting) {
-        memset(frame, 0, sizeof(frame));
-        overlay = true;
-      }
+        startup.active = false;
       if (!overlay && startup.active) {
         startup_frame = startup;
         render_startup = true;
@@ -952,13 +947,11 @@ static esp_err_t start_radio_display_locked(sony_display_mode_t mode) {
   if (err == ESP_OK) {
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
     atomic_store(&preview_only, preview_start_requested);
-    bool prepared = startup_requested && sony_startup_begin(&startup, 0);
     startup.active = false;
+    if (startup_requested)
+      (void)sony_startup_begin(&startup, esp_timer_get_time());
 #endif
     portENTER_CRITICAL(&frame_lock);
-#ifdef CONFIG_SONY_SPLIT_CONTROLLER
-    startup_waiting = prepared;
-#endif
     scrolling_text.active = false;
     preset_overlay.active = false;
     follow_radio = true;
@@ -982,6 +975,9 @@ static esp_err_t start_radio_display_locked(sony_display_mode_t mode) {
       sony_spectrum_enable(false);
       portENTER_CRITICAL(&frame_lock);
       follow_radio = follow_spectrum = false;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+      startup.active = false;
+#endif
       portEXIT_CRITICAL(&frame_lock);
       atomic_store(&display_requested, false);
       atomic_store(&timing_requested, false);
@@ -1004,35 +1000,11 @@ esp_err_t sony_screen_start_from_check(void) {
 }
 
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
-unsigned sony_screen_startup_state(void) {
-  portENTER_CRITICAL(&frame_lock);
-  unsigned state = atomic_load(&running) && !atomic_load(&stop_requested) &&
-                           follow_radio
-                       ? startup_waiting ? 1 : startup.active ? 2 : 0 : 0;
-  portEXIT_CRITICAL(&frame_lock);
-  return state;
-}
-
-bool sony_screen_startup_begin(int64_t start_us) {
-  portENTER_CRITICAL(&frame_lock);
-  bool ready = startup_waiting && atomic_load(&running) && follow_radio &&
-               !atomic_load(&stop_requested) && !menu_active &&
-               !check_text.active && !preset_overlay.active;
-  if (ready) {
-    startup_waiting = false;
-    startup.active = true;
-    startup.started_us = start_us;
-    startup.blank_submitted = false;
-  }
-  portEXIT_CRITICAL(&frame_lock);
-  return ready;
-}
-
-esp_err_t sony_screen_audio_output(bool playing) {
+esp_err_t sony_screen_audio_output(bool release_relay, bool digital, bool playing) {
   if (!control_lock)
     return ESP_ERR_INVALID_STATE;
   xSemaphoreTake(control_lock, portMAX_DELAY);
-  esp_err_t err = sony_controller_io_audio(playing);
+  esp_err_t err = sony_controller_io_audio(release_relay, digital, playing);
   xSemaphoreGive(control_lock);
   return err;
 }
@@ -1070,7 +1042,7 @@ static esp_err_t display_button_action_locked(bool long_press) {
     remember_radio_timing_locked();
     atomic_store(&stop_requested, true);
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
-    startup_waiting = startup.active = false;
+    startup.active = false;
 #endif
     follow_radio = follow_spectrum = false;
   }
@@ -1129,6 +1101,9 @@ static void stop_display_locked(void) {
   remember_radio_timing_locked();
   atomic_store(&stop_requested, true);
   follow_radio = follow_spectrum = false;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  startup.active = false;
+#endif
   portEXIT_CRITICAL(&frame_lock);
   sony_spectrum_enable(false);
   if (!atomic_load(&running)) {

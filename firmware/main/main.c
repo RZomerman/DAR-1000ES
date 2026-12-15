@@ -262,12 +262,16 @@ void app_main(void) {
 #endif
   ESP_LOGW(TAG, "Boot: reset reason %d", (int)esp_reset_reason());
 
-#ifdef CONFIG_SONY_UART_LINK
-  ESP_ERROR_CHECK(sony_uart_link_init());
-#endif
-
 #ifdef CONFIG_SONY_SCREEN_BENCH
   ESP_ERROR_CHECK(sony_screen_init());
+#endif
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  esp_err_t screen_err = sony_screen_startup();
+  if (screen_err != ESP_OK)
+    ESP_LOGE(TAG, "Display startup failed: %s", esp_err_to_name(screen_err));
+#endif
+#ifdef CONFIG_SONY_UART_LINK
+  ESP_ERROR_CHECK(sony_uart_link_init());
 #endif
 #ifdef CONFIG_SONY_MANUAL_CONTROLS
   ESP_ERROR_CHECK(sony_manual_controls_init());
@@ -388,12 +392,6 @@ void app_main(void) {
   // Initialize LVGL-dependent board resources (e.g., touch input) after
   // display/LVGL port is ready.
   iot_board_init_lvgl_resources();
-
-#ifdef CONFIG_SONY_SPLIT_CONTROLLER
-  err = sony_screen_startup();
-  if (err != ESP_OK)
-    ESP_LOGE(TAG, "Display startup failed: %s", esp_err_to_name(err));
-#endif
 
   // Try ethernet first
   bool eth_available = false;

@@ -7,6 +7,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FilterReplayTests(unittest.TestCase):
+    def test_audio_status_reports_filter_readiness(self):
+        source = (ROOT / "main/sony_uart_link.c").read_text()
+        status = source[source.index("static void audio_send_status(void)"):
+                        source.index("static void audio_send_meters(void)")]
+        self.assertIn('"filter_ready", sony_audio_io_filter_ready()', status)
+
     def test_startup_primes_clocks_and_fails_safe(self):
         source = (ROOT / "main/audio/audio_output_spdif.c").read_text()
         start = source.index("static esp_err_t pcm_startup_filter(")

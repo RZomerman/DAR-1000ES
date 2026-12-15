@@ -310,6 +310,7 @@ static void audio_send_status(void) {
   cJSON_AddBoolToObject(root, "airplay", state.airplay);
   cJSON_AddBoolToObject(root, "playing", state.playing);
   cJSON_AddBoolToObject(root, "standby", radio_audio_in_standby());
+  cJSON_AddBoolToObject(root, "filter_ready", sony_audio_io_filter_ready());
   cJSON_AddBoolToObject(root, "startup_ready", sony_startup_sound_ready());
   bool wifi_connected = wifi_is_connected();
   cJSON_AddBoolToObject(root, "wifi_connected", wifi_connected);

@@ -24,17 +24,11 @@ static bool wanted_standby;
 static int64_t last_status;
 static char last_status_payload[SONY_SPLIT_MAX_PAYLOAD + 1];
 static uint32_t last_status_sequence;
-static bool last_status_playing, last_status_can_start;
+static bool last_status_playing, last_status_filter_ready;
 static sony_audio_network_t last_network;
 static atomic_bool settings_ready;
 static bool settings_reboot_needed;
 static uint32_t settings_nonce;
-enum startup_phase { STARTUP_IDLE, STARTUP_WAIT, STARTUP_ARMED,
-                     STARTUP_RUNNING, STARTUP_DONE };
-static enum startup_phase startup_phase;
-static uint32_t startup_token;
-static bool startup_ready, startup_started;
-static int64_t startup_deadline, startup_at, startup_next_send;
 
 void sony_uart_settings_ready(void) { atomic_store(&settings_ready, true); }
 
@@ -199,12 +193,6 @@ static void receive_settings(sony_split_message_t *message) {
 }
 
 static void receive(sony_split_message_t *message) {
-  if (!message->length && message->sequence == startup_token) {
-    if (message->type == SONY_SPLIT_STARTUP_READY && startup_phase == STARTUP_WAIT)
-      startup_ready = true;
-    else if (message->type == SONY_SPLIT_STARTUP_STARTED && startup_phase == STARTUP_ARMED)
-      startup_started = true;
-  }
   if (message->type == SONY_SPLIT_SETTINGS_SET) {
     receive_settings(message);
     return;
@@ -271,9 +259,11 @@ static void receive(sony_split_message_t *message) {
   state.airplay = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "airplay"));
   const cJSON *playing = cJSON_GetObjectItemCaseSensitive(root, "playing");
   const cJSON *standby = cJSON_GetObjectItemCaseSensitive(root, "standby");
+  const cJSON *filter_ready = cJSON_GetObjectItemCaseSensitive(root, "filter_ready");
   state.playing = cJSON_IsTrue(playing);
   bool can_start = cJSON_IsFalse(standby);
   bool output_playing = cJSON_IsTrue(playing) && can_start;
+  bool output_ready = cJSON_IsTrue(filter_ready) && can_start;
   sony_audio_network_t network = {0};
   const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(root, "wifi_connected");
   const cJSON *ip = cJSON_GetObjectItemCaseSensitive(root, "wifi_ip");
@@ -297,110 +287,29 @@ static void receive(sony_split_message_t *message) {
   memcpy(last_status_payload, text, message->length + 1);
   last_status_sequence = message->sequence;
   last_status_playing = output_playing;
-  last_status_can_start = can_start;
+  last_status_filter_ready = output_ready;
   last_network = network;
   ++received_count;
   portEXIT_CRITICAL(&lock);
 }
 
-static bool audio_output_requested(int64_t now) {
-  portENTER_CRITICAL(&lock);
-  bool playing = last_status && now >= last_status &&
-                 now - last_status < 3000000 &&
-                 last_status_sequence == wanted_sequence &&
-                 !wanted_standby && last_status_playing;
-  portEXIT_CRITICAL(&lock);
-  return playing;
-}
+typedef struct {
+  bool release_relay, digital, playing;
+} audio_output_state_t;
 
-static bool audio_status_fresh(int64_t now) {
+static audio_output_state_t audio_output_state(int64_t now) {
   portENTER_CRITICAL(&lock);
   bool fresh = last_status && now >= last_status &&
-               now - last_status < 3000000 &&
-               last_status_sequence == wanted_sequence && !wanted_standby &&
-               last_status_can_start;
+               now - last_status < 3000000 && !wanted_standby &&
+               last_status_filter_ready;
+  bool current = last_status_sequence == wanted_sequence;
+  audio_output_state_t result = {
+      .release_relay = fresh && current && now >= 1000000,
+      .digital = fresh,
+      .playing = fresh && current && last_status_playing,
+  };
   portEXIT_CRITICAL(&lock);
-  return fresh;
-}
-
-static void startup_send(uint8_t type, unsigned lead_ms) {
-  sony_split_message_t message = {.type = type, .sequence = startup_token};
-  if (type == SONY_SPLIT_STARTUP_START) {
-    message.length = 2;
-    message.payload[0] = lead_ms;
-    message.payload[1] = lead_ms >> 8;
-  }
-  uint8_t bytes[SONY_SPLIT_HEADER_SIZE + 4];
-  size_t size = sony_split_encode(&message, bytes, sizeof(bytes));
-  if (size)
-    uart_write_bytes(UART_NUM_1, bytes, size);
-}
-
-static void startup_tick(int64_t now, int64_t boot_deadline) {
-  unsigned screen = sony_screen_startup_state();
-  if (startup_phase == STARTUP_DONE && screen == 1) {
-    (void)sony_screen_startup_begin(now);
-    return;
-  }
-  if (startup_phase == STARTUP_IDLE) {
-    if (screen == 1) {
-      startup_token = esp_random();
-      if (!startup_token) startup_token = 1;
-      startup_deadline = now + 10000000;
-      startup_next_send = 0;
-      startup_phase = STARTUP_WAIT;
-    } else if (now >= boot_deadline) {
-      startup_phase = STARTUP_DONE;
-    }
-  }
-  if ((startup_phase == STARTUP_WAIT || startup_phase == STARTUP_ARMED) &&
-      screen != 1) {
-    startup_send(SONY_SPLIT_STARTUP_CANCEL, 0);
-    startup_phase = STARTUP_DONE;
-  }
-  if (startup_phase == STARTUP_WAIT) {
-    if (now >= startup_deadline) {
-      startup_send(SONY_SPLIT_STARTUP_CANCEL, 0);
-      (void)sony_screen_startup_begin(now);
-      startup_phase = STARTUP_DONE;
-    } else if (startup_ready && audio_status_fresh(now) &&
-               sony_screen_audio_output(true) == ESP_OK) {
-      startup_at = now + 500000;
-      startup_next_send = 0;
-      startup_phase = STARTUP_ARMED;
-    } else if (now >= startup_next_send) {
-      startup_send(SONY_SPLIT_STARTUP_PREPARE, 0);
-      startup_next_send = now + 250000;
-    }
-  }
-  if (startup_phase == STARTUP_ARMED) {
-    if (!audio_status_fresh(now) || now >= startup_at - 100000) {
-      startup_send(SONY_SPLIT_STARTUP_CANCEL, 0);
-      (void)sony_screen_startup_begin(now);
-      startup_phase = STARTUP_DONE;
-    } else if (startup_started) {
-      if (sony_screen_startup_begin(startup_at)) {
-        startup_phase = STARTUP_RUNNING;
-        startup_next_send = now;
-      } else {
-        startup_send(SONY_SPLIT_STARTUP_CANCEL, 0);
-        startup_phase = STARTUP_DONE;
-      }
-    } else if (now >= startup_next_send) {
-      startup_send(SONY_SPLIT_STARTUP_START,
-                   (unsigned)((startup_at - now) / 1000));
-      startup_next_send = now + 50000;
-    }
-  }
-  if (startup_phase == STARTUP_RUNNING) {
-    if (screen == 0 || !audio_status_fresh(now)) {
-      startup_send(SONY_SPLIT_STARTUP_CANCEL, 0);
-      startup_phase = STARTUP_DONE;
-    } else if (now >= startup_next_send) {
-      startup_send(SONY_SPLIT_STARTUP_PREPARE, 0);
-      startup_next_send = now + 1000000;
-    }
-  }
+  return result;
 }
 
 static void link_task(void *unused) {
@@ -411,7 +320,6 @@ static void link_task(void *unused) {
   int64_t next_settings_hello = 0;
   bool disconnected = false;
   esp_err_t output_error = ESP_OK;
-  int64_t boot_deadline = esp_timer_get_time() + 12000000;
   for (;;) {
     int64_t now = esp_timer_get_time();
     if (atomic_load(&settings_ready) && now >= next_settings_hello) {
@@ -462,11 +370,9 @@ static void link_task(void *unused) {
     bad_frames = parser.bad_frames;
     portEXIT_CRITICAL(&lock);
     now = esp_timer_get_time();
-    startup_tick(now, boot_deadline);
-    bool output = startup_phase == STARTUP_DONE ? audio_output_requested(now)
-                  : (startup_phase == STARTUP_ARMED ||
-                     startup_phase == STARTUP_RUNNING) && audio_status_fresh(now);
-    esp_err_t next_output_error = sony_screen_audio_output(output);
+    audio_output_state_t output = audio_output_state(now);
+    esp_err_t next_output_error = sony_screen_audio_output(
+        output.release_relay, output.digital, output.playing);
     if (next_output_error != output_error) {
       if (next_output_error != ESP_OK)
         ESP_LOGW("split_link", "Audio control failed: %s",

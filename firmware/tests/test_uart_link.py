@@ -143,15 +143,17 @@ typedef struct { char *valuestring; int kind; } cJSON;
 static cJSON root, standby = {.kind = 1}, name = {.kind = 2, .valuestring = "Station"},
     url = {.kind = 2, .valuestring = "https://example.test/stream"};
 static bool audio_ready = true, audio_has_selection, in_standby;
+static bool source_command;
 static uint32_t audio_last_selection;
-static int audio_meter_mode, updates, selections, acknowledgements;
+static int audio_meter_mode, updates, selections, acknowledgements, last_ack;
 #define atomic_load(p) (*(p))
 static cJSON *cJSON_Parse(const char *text) { (void)text; return &root; }
 static const cJSON *cJSON_GetObjectItemCaseSensitive(cJSON *r, const char *key) {
   (void)r;
   if (!strcmp(key, "standby")) return in_standby ? &standby : NULL;
-  if (!strcmp(key, "name")) return &name;
-  return &url;
+  if (!strcmp(key, "name")) return source_command ? NULL : &name;
+  if (!strcmp(key, "url")) return source_command ? NULL : &url;
+  return NULL;
 }
 static bool cJSON_IsTrue(const cJSON *p) { return p && p->kind == 1; }
 static bool cJSON_IsString(const cJSON *p) { return p && p->kind == 2; }
@@ -165,7 +167,8 @@ static int radio_select_url(const char *n, const char *u) {
 }
 static void sony_audio_meter_mode(int mode) { (void)mode; }
 static bool send_split(sony_split_message_t *m) {
-  assert(m->type == SONY_SPLIT_ACK && m->payload[0] == 0);
+  assert(m->type == SONY_SPLIT_ACK);
+  last_ack = m->payload[0];
   ++acknowledgements; return true;
 }
 """ + function + r"""
@@ -177,6 +180,9 @@ int main(void) {
   in_standby = false; m.sequence = 11;
   audio_receive_selection(&m); audio_receive_selection(&m);
   assert(updates == 2 && selections == 1 && acknowledgements == 4);
+  source_command = true; m.sequence = 12;
+  audio_receive_selection(&m); audio_receive_selection(&m);
+  assert(last_ack == 1 && selections == 1 && updates == 2);
   return 0;
 }
 """
@@ -192,8 +198,22 @@ int main(void) {
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             (directory / "driver").mkdir()
+            (directory / "freertos").mkdir()
+            (directory / "sdkconfig.h").write_text("")
             (directory / "esp_err.h").write_text(
-                "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n")
+                "#pragma once\ntypedef int esp_err_t;\n"
+                "enum { ESP_OK, ESP_ERR_INVALID_STATE, ESP_ERR_TIMEOUT, ESP_ERR_NO_MEM };\n")
+            (directory / "esp_rom_sys.h").write_text(
+                "#include <stdint.h>\nstatic inline void esp_rom_delay_us(uint32_t us) { (void)us; }\n")
+            (directory / "freertos/FreeRTOS.h").write_text(
+                "#define portMAX_DELAY 0\n#define pdTRUE 1\n#define pdMS_TO_TICKS(ms) (ms)\n")
+            (directory / "freertos/semphr.h").write_text(
+                "typedef void *SemaphoreHandle_t;\n"
+                "static inline void *xSemaphoreCreateMutex(void) { return (void *)1; }\n"
+                "static inline int xSemaphoreTake(void *p, int t) { (void)p; (void)t; return 1; }\n"
+                "static inline int xSemaphoreGive(void *p) { (void)p; return 1; }\n")
+            (directory / "freertos/task.h").write_text(
+                "static inline void vTaskDelay(int ticks) { (void)ticks; }\n")
             (directory / "driver/gpio.h").write_text(r"""
 #pragma once
 #include <stdint.h>
@@ -422,10 +442,10 @@ int main(void) {
                             "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
-    def test_audio_output_requires_fresh_current_playback(self):
+    def test_audio_output_ready_playback_and_channel_change(self):
         source = (ROOT / "main/sony_split_controller.c").read_text()
-        function = source[source.index("static bool audio_output_requested("):
-                          source.index("static void startup_send(")]
+        function = source[source.index("typedef struct {\n  bool release_relay"):
+                          source.index("static void link_task(")]
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -435,28 +455,35 @@ static int lock;
 #define portEXIT_CRITICAL(p) ((void)(p))
 static int64_t last_status;
 static uint32_t last_status_sequence, wanted_sequence;
-static bool wanted_standby, last_status_playing, last_status_can_start;
+static bool wanted_standby, last_status_playing, last_status_filter_ready;
 """ + function + r"""
 int main(void) {
-    assert(!audio_output_requested(10000000));
-    last_status = 10000000; last_status_playing = true;
+    audio_output_state_t s = audio_output_state(1000000);
+    assert(!s.release_relay && !s.digital && !s.playing);
+    last_status = 1; last_status_playing = true;
     wanted_sequence = last_status_sequence = 10;
-    assert(!audio_status_fresh(10000000));
-    last_status_can_start = true;
-    assert(audio_status_fresh(10000000));
-    assert(audio_output_requested(10000000));
-    assert(audio_output_requested(12999999));
-    assert(!audio_output_requested(13000000));
-    assert(!audio_output_requested(9999999));
-    wanted_standby = true;
-    assert(!audio_output_requested(10000001));
-    assert(!audio_status_fresh(10000001));
-    wanted_standby = false; ++wanted_sequence;
-    assert(!audio_output_requested(10000001));
-    last_status_sequence = wanted_sequence; last_status_playing = false;
-    assert(!audio_output_requested(10000001));
+    s = audio_output_state(1000000);
+    assert(!s.release_relay && !s.digital && !s.playing);
+    last_status_filter_ready = true;
+    s = audio_output_state(999999);
+    assert(!s.release_relay && s.digital && s.playing);
+    s = audio_output_state(1000000);
+    assert(s.release_relay && s.digital && s.playing);
+    ++wanted_sequence;
+    s = audio_output_state(1000001);
+    assert(!s.release_relay && s.digital && !s.playing);
+    last_status_sequence = wanted_sequence;
+    last_status_playing = false;
+    s = audio_output_state(1000001);
+    assert(s.release_relay && s.digital && !s.playing);
     last_status_playing = true;
-    assert(audio_output_requested(10000001));
+    s = audio_output_state(3000001);
+    assert(!s.release_relay && !s.digital && !s.playing);
+    s = audio_output_state(0);
+    assert(!s.release_relay && !s.digital && !s.playing);
+    wanted_standby = true;
+    s = audio_output_state(1000001);
+    assert(!s.release_relay && !s.digital && !s.playing);
     return 0;
 }
 """
@@ -468,71 +495,10 @@ int main(void) {
                             str(path), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
-    def test_startup_handshake_timeout_and_cancellation(self):
+    def test_controller_never_requests_startup_sound(self):
         source = (ROOT / "main/sony_split_controller.c").read_text()
-        function = source[source.index("static void startup_tick("):
-                          source.index("static void link_task(")]
-        harness = r"""
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-enum { STARTUP_IDLE, STARTUP_WAIT, STARTUP_ARMED, STARTUP_RUNNING, STARTUP_DONE };
-enum { SONY_SPLIT_STARTUP_CANCEL, SONY_SPLIT_STARTUP_PREPARE, SONY_SPLIT_STARTUP_START };
-enum { ESP_OK = 0 };
-static int startup_phase, last_sent, sends, starts;
-static uint32_t startup_token;
-static bool startup_ready, startup_started, fresh;
-static int64_t startup_deadline, startup_at, startup_next_send, began;
-static unsigned screen;
-static unsigned sony_screen_startup_state(void) { return screen; }
-static uint32_t esp_random(void) { return 7; }
-static bool audio_status_fresh(int64_t now) { (void)now; return fresh; }
-static int sony_screen_audio_output(bool on) { assert(on); return ESP_OK; }
-static bool sony_screen_startup_begin(int64_t now) {
-    if (screen != 1) return false;
-    ++starts; began = now; screen = 2; return true;
-}
-static void startup_send(uint8_t type, unsigned lead) {
-    (void)lead; last_sent = type; ++sends;
-}
-""" + function + r"""
-int main(void) {
-    screen = 1; startup_tick(1000000, 13000000);
-    assert(startup_phase == STARTUP_WAIT && last_sent == SONY_SPLIT_STARTUP_PREPARE);
-    startup_ready = fresh = true; startup_tick(1200000, 13000000);
-    assert(startup_phase == STARTUP_ARMED && last_sent == SONY_SPLIT_STARTUP_START);
-    startup_started = true; startup_tick(1250000, 13000000);
-    assert(startup_phase == STARTUP_RUNNING && starts == 1 && began == 1700000);
-    screen = 0; startup_tick(1300000, 13000000);
-    assert(startup_phase == STARTUP_DONE && last_sent == SONY_SPLIT_STARTUP_CANCEL);
-    screen = 2; startup_tick(1400000, 13000000);
-    assert(starts == 1 && startup_phase == STARTUP_DONE);
-    startup_phase = STARTUP_IDLE; screen = 1; startup_ready = startup_started = fresh = false;
-    startup_tick(2000000, 14000000);
-    startup_tick(12000000, 14000000);
-    assert(startup_phase == STARTUP_DONE && starts == 2 && began == 12000000);
-    assert(last_sent == SONY_SPLIT_STARTUP_CANCEL);
-    startup_phase = STARTUP_IDLE; screen = 1; startup_ready = startup_started = false;
-    startup_tick(20000000, 32000000);
-    startup_ready = fresh = true; startup_tick(20100000, 32000000);
-    assert(startup_phase == STARTUP_ARMED);
-    startup_tick(startup_at - 100000, 32000000);
-    assert(startup_phase == STARTUP_DONE && last_sent == SONY_SPLIT_STARTUP_CANCEL);
-    startup_phase = STARTUP_IDLE; screen = 0;
-    startup_tick(33000000, 32000000);
-    assert(startup_phase == STARTUP_DONE);
-    screen = 1; startup_tick(34000000, 32000000);
-    assert(screen == 2 && began == 34000000);
-    return 0;
-}
-"""
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "handshake.c"
-            path.write_text(harness)
-            binary = Path(temp) / "handshake"
-            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
-                            str(path), "-o", str(binary)], check=True)
-            subprocess.run([str(binary)], check=True)
+        self.assertNotIn("SONY_SPLIT_STARTUP_PREPARE", source)
+        self.assertNotIn("SONY_SPLIT_STARTUP_START", source)
 
     def test_preset_retries_and_stale_replies(self):
         source = (ROOT / "main/sony_uart_link.c").read_text()

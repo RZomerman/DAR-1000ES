@@ -1,6 +1,6 @@
 # Startup procedure and user instructions
 
-> The split startup animation and recovered sound are implemented. The
+> The split startup animation is implemented without startup sound. The
 > proposed targets and older version-specific observations below are retained
 > as development history, not a statement that every target was completed.
 > The installed sound was recovered from an older ESP; it has not been
@@ -28,8 +28,10 @@ reset; independent hardware reset/power-loss protection remains necessary.
 Station loading now shows `Loading`, `Loading.`, `Loading..`, `Loading...`,
 adding one dot per second and repeating every four seconds.
 
-The split controller starts the snow/title/tagline animation at boot, then
-returns to live Now Playing. It scans at 1% per-grid duty during the artwork.
+The split controller starts the snow/title/tagline animation immediately after
+initializing its safe GPIO and display outputs, before UART, storage or network
+initialization, then returns to live Now Playing. It does not wait for or play
+startup audio. It scans at 1% per-grid duty during the artwork.
 The user supplied a 1.8% full-screen duty limit; connected display power
 sequencing, current and reset behavior have not been independently measured.
 There is no hardware-ready check or electrical interlock. Keep the display
@@ -58,10 +60,10 @@ The originally requested sound direction was high bells and an airy swoosh.
 | Area | Current repository behavior | Proposed target |
 | --- | --- | --- |
 | Display boot | Split controller automatically starts Now Playing and enables U3/U4 without Sony power or display-buffer `/OE` sensing | Automatic animation only after verified independent hardware protection and software readiness |
-| Radio boot | Controller-local radio defaults to NPO Radio 2 | Restore the last used station from the status file, not the hardcoded boot station |
+| Radio boot | Last successfully playing station is remembered in NVS; NPO Radio 2 is the fallback | Preserve the selected station across reboot |
 | Display memory | Mode/DIM not restored across reboot; initial radio brightness is 1% per-grid duty; pre-OFF brightness is remembered only in RAM | Restore saved brightness and selected mode, including OFF, from the status file |
-| Saved radio data | Custom URL and assigned preset records are stored in NVS; this is not last-station restore | Persistent status file containing station identity/name/direct stream URL, brightness and display mode; never rewrite presets during startup |
-| Two ESPs | Controller renders and forwards station selections; the audio ESP decodes and reports playback over UART | Coordinate startup animation, persistence and optional sound across both ESPs |
+| Saved radio data | Last station, custom URL and assigned presets are stored in NVS; brightness and display mode are not persisted | Preserve station, brightness and display mode without rewriting presets |
+| Two ESPs | Controller starts the silent animation independently and forwards station selections; the audio ESP decodes and reports playback over UART | Independent startup with persistence across both ESPs |
 | Power button | Virtual POWER requests standby; physical mapping remains unverified | Verify physical power-event detection |
 | Startup artwork | Snow, title, tagline and blank frame run as a boot overlay at 1% duty; menu, display control or stop cancels it | Temporary, bounded matrix overlay; no persistent “startup display mode” |
 
@@ -138,7 +140,13 @@ the specification rather than silently treating sparse snow as full fill.
 
 ## Startup sound direction
 
-**Current implementation:** the six-second sound recovered from the older
+**Current implementation:** the controller starts the display without sending
+startup-sound commands or waiting for the audio ESP. Normal playback uses
+fresh audio status and does not wait for the animation. After the animation,
+a fresh audio-side disconnected Wi-Fi status displays `Wifi connecting ...`;
+a missing or stale link is not treated as a confirmed Wi-Fi failure.
+
+**Historical implementation:** the six-second sound recovered from the older
 audio ESP is `media/recovered-startup.wav` (48 kHz, 16-bit stereo). Its samples
 are unchanged; a quarter-second of silence is appended for the existing
 6.25-second startup window. The playback file is `firmware/assets/startup.pcm`;
@@ -146,19 +154,11 @@ the audio ESP requires its exact SHA-256-checked file at `/spiffs/startup.pcm`.
 Use a low external amplifier volume when first testing; digital peak level
 does not determine acoustic loudness.
 
-The controller waits up to 10 seconds for the audio ESP and its sound asset.
-The audio ESP starts its local output before connecting to Wi-Fi; network
-services start in the background when a connection becomes available.
-After the animation, a fresh audio-side disconnected Wi-Fi status displays
-`Wifi connecting ...` until Wi-Fi reconnects. A missing or stale audio link
-is not treated as a confirmed Wi-Fi failure.
-When both are ready, a UART handshake starts the sound and animation together;
-the player holds station audio until the sound finishes. If readiness or the
-start acknowledgement is late, the animation proceeds silently. Stop,
-standby, cancellation and a lost UART heartbeat cancel the sound. Neither
-the sound nor station retry replays it after the boot sequence. Playback
-uses the existing PCM and S/PDIF outputs; output commands and timing are not
-proof of correct electrical levels or audible synchronization.
+Previously, the controller waited up to 10 seconds for the audio ESP and its
+sound asset. When both were ready, a UART handshake started the sound and
+animation together, and station audio was held until the sound finished.
+The audio-side sound support remains for compatibility but is no longer
+requested by the controller.
 
 The earlier, superseded bells-and-swoosh direction was:
 
@@ -568,10 +568,10 @@ flashing/reset/service is safe without a separately verified procedure.
 
 ### Today
 
-The startup animation is a proposal, not something already installed. The
-split controller starts Now Playing automatically at boot, without sensing
-Sony power or buffer readiness. Radio does not restore your last station.
-Keep the screen disconnected while the electrical path remains unverified.
+The split controller starts the silent animation automatically at boot,
+without sensing Sony power or buffer readiness, then returns to Now Playing.
+The last successfully playing station is remembered. Keep the screen
+disconnected while the electrical path remains unverified.
 
 ### Intended experience after verification and implementation
 

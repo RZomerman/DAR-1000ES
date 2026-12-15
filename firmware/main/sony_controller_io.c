@@ -9,6 +9,7 @@
 enum { U4_ENABLE = 9, U3_ENABLE = 10, U2_ENABLE = 11 };
 
 static atomic_int states[SONY_IO_COUNT];
+static bool relay_released;
 static const gpio_num_t pins[SONY_IO_COUNT] = {
     U2_ENABLE, U3_ENABLE, U4_ENABLE, 4, 6, 5};
 
@@ -25,6 +26,7 @@ void IRAM_ATTR __wrap_abort(void) {
 }
 
 esp_err_t sony_controller_io_init(void) {
+  relay_released = false;
   const gpio_num_t enables[] = {U4_ENABLE, U3_ENABLE, U2_ENABLE};
   for (unsigned i = 0; i < sizeof(enables) / sizeof(enables[0]); ++i) {
     esp_err_t err = gpio_set_level(enables[i], 0);
@@ -83,27 +85,51 @@ int sony_controller_io_get(sony_controller_io_t signal) {
   return (unsigned)signal < SONY_IO_COUNT ? atomic_load(&states[signal]) : -1;
 }
 
-esp_err_t sony_controller_io_audio(bool playing) {
-  if (playing && sony_controller_io_get(SONY_IO_U2) != 1) {
+esp_err_t sony_controller_io_audio(bool release_relay, bool digital, bool playing) {
+  bool relay = relay_released || release_relay;
+  digital = digital && relay;
+  playing = playing && digital;
+  if (relay && sony_controller_io_get(SONY_IO_U2) != 1) {
     esp_err_t err = sony_controller_io_set(SONY_IO_U2, true);
     if (err != ESP_OK)
       return err;
   }
-  const sony_controller_io_t on[] = {SONY_IO_RELAY, SONY_IO_A_MUTE, SONY_IO_D_MUTE};
-  const sony_controller_io_t off[] = {SONY_IO_D_MUTE, SONY_IO_A_MUTE, SONY_IO_RELAY};
-  const sony_controller_io_t *order = playing ? on : off;
-  esp_err_t result = ESP_OK;
-  for (unsigned i = 0; i < 3; ++i) {
-    if (sony_controller_io_get(order[i]) == (int)playing) continue;
-    esp_err_t err = sony_controller_io_set(order[i], playing);
-    if (result == ESP_OK) result = err;
-    if (err != ESP_OK && playing) break;
+  if (!playing && sony_controller_io_get(SONY_IO_A_MUTE) != 0) {
+    esp_err_t err = sony_controller_io_set(SONY_IO_A_MUTE, false);
+    if (err != ESP_OK) {
+      (void)sony_controller_io_set(SONY_IO_D_MUTE, false);
+      return err;
+    }
   }
-  if (result != ESP_OK && playing) {
-    for (unsigned i = 0; i < 3; ++i)
-      (void)sony_controller_io_set(off[i], false);
+  if (!digital && sony_controller_io_get(SONY_IO_D_MUTE) != 0) {
+    esp_err_t err = sony_controller_io_set(SONY_IO_D_MUTE, false);
+    if (err != ESP_OK)
+      return err;
   }
-  return result;
+  if (relay && sony_controller_io_get(SONY_IO_RELAY) != 1) {
+    esp_err_t err = sony_controller_io_set(SONY_IO_RELAY, true);
+    if (err != ESP_OK)
+      return err;
+  }
+  if (relay)
+    relay_released = true;
+  if (digital && sony_controller_io_get(SONY_IO_D_MUTE) != 1) {
+    esp_err_t err = sony_controller_io_set(SONY_IO_D_MUTE, true);
+    if (err != ESP_OK) {
+      (void)sony_controller_io_set(SONY_IO_A_MUTE, false);
+      (void)sony_controller_io_set(SONY_IO_D_MUTE, false);
+      return err;
+    }
+  }
+  if (playing && sony_controller_io_get(SONY_IO_A_MUTE) != 1) {
+    esp_err_t err = sony_controller_io_set(SONY_IO_A_MUTE, true);
+    if (err != ESP_OK) {
+      (void)sony_controller_io_set(SONY_IO_A_MUTE, false);
+      (void)sony_controller_io_set(SONY_IO_D_MUTE, false);
+      return err;
+    }
+  }
+  return ESP_OK;
 }
 
 esp_err_t sony_controller_display_buffers(bool enable) {
