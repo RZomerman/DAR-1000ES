@@ -362,6 +362,7 @@ void audio_timing_set_anchor(audio_timing_t *timing,
   // track skip does not accumulate into the new anchor's counts.
   timing->consecutive_early_frames = 0;
 
+#if !defined(CONFIG_SONY_AUDIO_PLAYER) || CONFIG_LOG_MAXIMUM_LEVEL >= 4
   // Compute lead time: how far in the future this anchor's network timestamp
   // is relative to now.  Negative means the anchor is already in the past
   // (normal: the phone pre-buffers and the anchor is 200–800 ms old by the
@@ -369,10 +370,15 @@ void audio_timing_set_anchor(audio_timing_t *timing,
   int64_t lead_ms = ((int64_t)network_time_ns -
                      (int64_t)(ptp_clock_get_offset_ns() + now_ns)) /
                     1000000LL;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  ESP_LOGD(
+#else
   ESP_LOGI(
+#endif
       TAG,
       "Anchor set: rtp=%" PRIu32 " lead=%lld ms ptp_locked=%d quick_start=%d",
       rtp_time, (long long)lead_ms, timing->ptp_locked, timing->quick_start);
+#endif
 }
 
 void audio_timing_set_playing(audio_timing_t *timing, bool playing) {
@@ -819,6 +825,7 @@ size_t audio_timing_read(audio_timing_t *timing, audio_buffer_t *buffer,
         //   depth_ms — how far the played frame sits behind the NEWEST frame
         //              in the buffer.  For a realtime stream with the sender
         //              transmitting 2 s ahead, ~2000 ms minus err is healthy.
+#if !defined(CONFIG_SONY_AUDIO_PLAYER) || CONFIG_LOG_MAXIMUM_LEVEL >= 4
         if (timing->playout_reports++ % 125 == 0) {
           uint32_t newest_rtp = 0;
           int64_t depth_ms = -1;
@@ -840,7 +847,11 @@ size_t audio_timing_read(audio_timing_t *timing, audio_buffer_t *buffer,
           // under: output underruns since boot.  Any increase means the
           // playback task was starved long enough for the DMA ring to run
           // dry, which is the disturbance the drain has to clean up after.
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+          ESP_LOGD(TAG,
+#else
           ESP_LOGI(TAG,
+#endif
                    "Playout: err=%lld ms buffered=%d depth=%lld ms "
                    "ptp_gap=%lld us outliers=%" PRIu32 " gaps=%" PRIu32
                    " under=%" PRIu32 " rtp=%" PRIu32,
@@ -849,6 +860,7 @@ size_t audio_timing_read(audio_timing_t *timing, audio_buffer_t *buffer,
                    timing->gaps, audio_output_get_underruns(),
                    played_rtp_timestamp);
         }
+#endif
 
         // Position servo (see POS_SERVO_* above).  Smooth the per-frame
         // error with a clamped-innovation IIR (robust to one-sided

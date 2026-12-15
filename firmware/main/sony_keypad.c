@@ -67,6 +67,7 @@ enum { DISPLAY_KEY_CODE = KEYPAD_CODE(58), CHECK_KEY_CODE = KEYPAD_CODE(25),
        BUTTON_DEBOUNCE_MS = 60,
        BUTTON_ARM_MS = 200,
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
+       ANALOG_KEY_CODE = KEYPAD_CODE(29), BUTTON_ANALOG_ACTION = 19,
        BUTTON_LONG_MS = 1000, BUTTON_MENU_ACTION = 100, BUTTON_MENU_HELD = 200
 #else
        BUTTON_LONG_MS = 1200
@@ -155,7 +156,7 @@ static void display_button_event(display_button_t *button, uint8_t raw,
   if (!button->key_code && pressed && button->armed &&
       (code == DISPLAY_KEY_CODE || code == CHECK_KEY_CODE || preset_number(code)
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
-       || menu_code(code)
+       || code == ANALOG_KEY_CODE || menu_code(code)
 #endif
       ))
     button->key_code = code;
@@ -216,6 +217,8 @@ static int display_button_poll(display_button_t *button, int64_t now) {
   if (code == CHECK_KEY_CODE)
     return BUTTON_CHECK_ACTION;
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
+  if (code == ANALOG_KEY_CODE)
+    return BUTTON_ANALOG_ACTION;
   if (menu_code(code))
     return BUTTON_MENU_ACTION + menu_code(code);
 #endif
@@ -352,6 +355,10 @@ static void dispatch_button(int action, bool virtual_input) {
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
   if (sony_uart_standby_requested())
     return;
+  if (action == BUTTON_ANALOG_ACTION) {
+    sony_uart_toggle_analog();
+    return;
+  }
   if (action == BUTTON_CHECK_ACTION) {
     if (!sony_screen_is_running()) {
       if (virtual_input)
@@ -600,7 +607,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
       cJSON_AddNumberToObject(binding, "code", key_bindings[i].code);
       cJSON_AddBoolToObject(binding, "action",
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
-          menu_code(key_bindings[i].code) ||
+          menu_code(key_bindings[i].code) || key_bindings[i].code == ANALOG_KEY_CODE ||
 #endif
           i < 16 || key_bindings[i].code == CHECK_KEY_CODE ||
           key_bindings[i].code == DISPLAY_KEY_CODE);

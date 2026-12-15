@@ -20,6 +20,7 @@
 #include "freertos/semphr.h"
 #include "sony_split_protocol.h"
 #include "sony_audio_meter.h"
+#include "audio_output.h"
 #include "radio.h"
 #include "settings.h"
 #include "wifi.h"
@@ -39,6 +40,7 @@
 
 #ifdef CONFIG_SONY_AUDIO_PLAYER
 static atomic_bool audio_ready;
+static uint32_t audio_boot_id;
 static uint32_t audio_last_selection;
 static bool audio_has_selection;
 static unsigned audio_meter_mode;
@@ -312,6 +314,7 @@ static void audio_send_status(void) {
   cJSON_AddBoolToObject(root, "standby", radio_audio_in_standby());
   cJSON_AddBoolToObject(root, "filter_ready", sony_audio_io_filter_ready());
   cJSON_AddBoolToObject(root, "startup_ready", sony_startup_sound_ready());
+  cJSON_AddNumberToObject(root, "boot_id", audio_boot_id);
   bool wifi_connected = wifi_is_connected();
   cJSON_AddBoolToObject(root, "wifi_connected", wifi_connected);
   if (wifi_connected) {
@@ -496,6 +499,17 @@ static void link_task(void *unused) {
           preset_sync_receive(&split);
         } else if (split.type == SONY_SPLIT_SELECT) {
           audio_receive_selection(&split);
+        } else if (split.type == SONY_SPLIT_ANALOG_SET && split.length == 5 &&
+                   split.payload[0] <= 1 && atomic_load(&audio_ready) &&
+                   ((uint32_t)split.payload[1] | (uint32_t)split.payload[2] << 8 |
+                    (uint32_t)split.payload[3] << 16 | (uint32_t)split.payload[4] << 24)
+                       == audio_boot_id) {
+          audio_output_set_analog_enabled(split.payload[0] != 0);
+          sony_split_message_t reply = {.type = SONY_SPLIT_ANALOG_ACK,
+                                        .sequence = split.sequence, .length = 5};
+          reply.payload[0] = audio_output_get_analog_enabled();
+          memcpy(reply.payload + 1, split.payload + 1, 4);
+          send_split(&reply);
         } else if (split.type == SONY_SPLIT_STARTUP_PREPARE && !split.length &&
                    !radio_audio_in_standby()) {
           sony_startup_sound_prepare(split.sequence, received_at);
@@ -584,6 +598,8 @@ static void link_task(void *unused) {
 
 esp_err_t sony_uart_link_init(void) {
 #ifdef CONFIG_SONY_AUDIO_PLAYER
+  audio_boot_id = esp_random();
+  if (!audio_boot_id) audio_boot_id = 1;
   preset_sequence = esp_random();
   settings_sequence = esp_random();
   settings_lock = xSemaphoreCreateMutex();

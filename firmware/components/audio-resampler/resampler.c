@@ -24,6 +24,8 @@ static double subsample_no_interpolate(Resample *cxt, artsample_t *source,
                                        double offset);
 static double subsample_interpolate(Resample *cxt, artsample_t *source,
                                     double offset);
+static void subsample_stereo_no_interpolate(Resample *cxt, double offset,
+                                            artsample_t *output);
 static unsigned long gcd(unsigned long a, unsigned long b);
 
 // There are now two functions to initialize a resampler context. The legacy
@@ -748,6 +750,10 @@ ResampleResult resampleProcessInterleaved(Resample *cxt,
     int half_taps = cxt->numTaps / 2, i;
     ResampleResult res = {0, 0};
     double offset2 = 0.0;
+    // Avoid a software double division per frame for 44.1 -> 48 kHz.
+    const int fast_ratio = (cxt->flags & RESAMPLE_FIXED_RATIO) &&
+                           ratio == 160.0 / 147.0;
+    const double inverse_ratio = fast_ratio ? 147.0 / 160.0 : 0.0;
 
     if (numInputFrames < 0) { // this is where flush is handled
       postfillAllChannels(cxt);
@@ -785,12 +791,21 @@ ResampleResult resampleProcessInterleaved(Resample *cxt,
           prefillAllChannels(cxt);
         }
 #endif
-        for (i = 0; i < cxt->numChannels; ++i) {
-          *output++ = (artsample_t)cxt->subsample(cxt, cxt->buffers[i],
-                                                  cxt->outputOffset + offset2);
+        if (cxt->numChannels == 2 &&
+            cxt->subsample == subsample_no_interpolate) {
+          subsample_stereo_no_interpolate(cxt, cxt->outputOffset + offset2,
+                                         output);
+          output += 2;
+        } else {
+          for (i = 0; i < cxt->numChannels; ++i) {
+            *output++ = (artsample_t)cxt->subsample(cxt, cxt->buffers[i],
+                                                    cxt->outputOffset + offset2);
+          }
         }
 
-        offset2 = ++res.output_generated / ratio;
+        ++res.output_generated;
+        offset2 = fast_ratio ? res.output_generated * inverse_ratio
+                             : res.output_generated / ratio;
         numOutputFrames--;
       }
     }
@@ -1383,6 +1398,22 @@ static double subsample_no_interpolate(Resample *cxt, artsample_t *source,
 
   return apply_filter(cxt->filters[fi], source - cxt->numTaps / 2 + 1,
                       cxt->numTaps);
+}
+
+static void subsample_stereo_no_interpolate(Resample *cxt, double offset,
+                                            artsample_t *output) {
+  int index = (int)floor(offset);
+  int fi = (int)floor((offset - floor(offset)) * cxt->numFilters + 0.5);
+  if (!(cxt->flags & INCLUDE_LOWPASS) && !(fi % cxt->numFilters)) {
+    output[0] = cxt->buffers[0][index + fi / cxt->numFilters];
+    output[1] = cxt->buffers[1][index + fi / cxt->numFilters];
+    return;
+  }
+  index -= cxt->numTaps / 2 - 1;
+  output[0] = (artsample_t)apply_filter(cxt->filters[fi],
+                                        cxt->buffers[0] + index, cxt->numTaps);
+  output[1] = (artsample_t)apply_filter(cxt->filters[fi],
+                                        cxt->buffers[1] + index, cxt->numTaps);
 }
 
 static double subsample_interpolate(Resample *cxt, artsample_t *source,

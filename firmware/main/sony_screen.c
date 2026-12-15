@@ -124,6 +124,8 @@ static struct {
 } preset_overlay;
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
 static uint64_t menu_words[22];
+static uint64_t analog_notice_words[22];
+static int64_t analog_notice_until;
 static bool menu_active, menu_storing;
 static sony_text_t check_text;
 
@@ -260,6 +262,15 @@ static bool preset_text(const char *value, uint64_t output[22]) {
 }
 
 #ifdef CONFIG_SONY_SPLIT_CONTROLLER
+void sony_screen_analog_notice(const char *message) {
+  uint64_t text[22] = {0};
+  if (!message || !preset_text(message, text)) return;
+  portENTER_CRITICAL(&frame_lock);
+  memcpy(analog_notice_words, text, sizeof(analog_notice_words));
+  analog_notice_until = esp_timer_get_time() + 1500000;
+  portEXIT_CRITICAL(&frame_lock);
+}
+
 void sony_screen_menu_text(const char *message) {
   uint64_t text[22] = {0};
   bool active = message && preset_text(message, text);
@@ -284,6 +295,11 @@ void sony_screen_check_text(const char *message) {
 static bool menu_overlay_frame(uint64_t frame[26]) {
   if (check_text.active) {
     sony_text_frame_width(&check_text, esp_timer_get_time(), frame, 22);
+    return true;
+  }
+  if (analog_notice_until && esp_timer_get_time() < analog_notice_until) {
+    for (unsigned i = 0; i < 22; ++i)
+      frame[22 - i] = analog_notice_words[i];
     return true;
   }
   if (!menu_active)

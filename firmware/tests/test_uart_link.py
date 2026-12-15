@@ -7,6 +7,70 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class UartProtocolTests(unittest.TestCase):
+    def test_analog_toggle_requires_current_boot_acknowledgement(self):
+        source = (ROOT / "main/sony_split_controller.c").read_text()
+        toggle = source[source.index("void sony_uart_toggle_analog(void)"):
+                        source.index("void sony_uart_settings_ready(void)")]
+        ack = source[source.index("static void receive_analog_ack("):
+                     source.index("static void receive(sony_split_message_t")]
+        pcm_source = (ROOT / "main/audio/audio_output_spdif.c").read_text()
+        pcm = pcm_source[pcm_source.index("static int pcm_effective_mode(void)"):
+                         pcm_source.index("static void pcm_mirror_task(")]
+        harness = r"""
+#define CONFIG_SONY_AUDIO_PLAYER
+#include <assert.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+typedef struct { uint32_t sequence; int length; uint8_t payload[5]; } sony_split_message_t;
+static uint32_t analog_boot_id, analog_sequence;
+static bool analog_wanted, analog_notice_pending;
+static int64_t last_status, now = 4000000;
+static atomic_bool pcm_analog_enabled;
+static atomic_int pcm_diagnostic_mode;
+static const char *notice;
+#define portENTER_CRITICAL(p) ((void)0)
+#define portEXIT_CRITICAL(p) ((void)0)
+static int64_t esp_timer_get_time(void) { return now; }
+static void sony_screen_analog_notice(const char *text) { notice = text; }
+""" + toggle + ack + pcm + r"""
+int main(void) {
+  assert(!analog_wanted && pcm_effective_mode() == 1);
+  sony_uart_toggle_analog();
+  assert(!strcmp(notice, "AUDIO OFFLINE") && !analog_wanted);
+  analog_boot_id = 0x12345678; last_status = now; notice = NULL;
+  sony_uart_toggle_analog();
+  assert(analog_wanted && analog_notice_pending);
+  sony_split_message_t reply = {.sequence = analog_sequence, .length = 5,
+                               .payload = {1, 0x78, 0x56, 0x34, 0x12}};
+  --reply.sequence; receive_analog_ack(&reply);
+  assert(!notice && analog_notice_pending);
+  ++reply.sequence; reply.payload[4] = 0;
+  receive_analog_ack(&reply);
+  assert(!notice && analog_notice_pending);
+  reply.payload[4] = 0x12; receive_analog_ack(&reply);
+  assert(!strcmp(notice, "ANALOG ON") && !analog_notice_pending);
+  atomic_store(&pcm_analog_enabled, true);
+  assert(pcm_effective_mode() == 0);
+  atomic_store(&pcm_diagnostic_mode, 2);
+  assert(pcm_effective_mode() == 2);
+  atomic_store(&pcm_analog_enabled, false);
+  assert(pcm_effective_mode() == 1);
+  sony_uart_toggle_analog();
+  reply.sequence = analog_sequence; reply.payload[0] = 0;
+  receive_analog_ack(&reply);
+  assert(!strcmp(notice, "ANALOG OFF"));
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "analog-control.c"
+            path.write_text(harness)
+            binary = Path(temp) / "analog-control"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_audio_diagnostics_are_safe_before_receiver_initialization(self):
         source = (ROOT / "main/audio/audio_receiver.c").read_text()
         start = source.index("void audio_receiver_get_diagnostics(")
@@ -377,7 +441,7 @@ int main(void) {
     def test_controller_applies_settings_idempotently(self):
         source = (ROOT / "main/sony_split_controller.c").read_text()
         receive = source[source.index("static void receive_settings("):
-                         source.index("static void receive(", source.index("static void receive_settings("))]
+                         source.index("static void receive_analog_ack(")]
         harness = r"""
 #include "sony_split_protocol.h"
 #include <assert.h>

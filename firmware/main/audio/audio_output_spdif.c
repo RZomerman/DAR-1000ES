@@ -41,7 +41,24 @@ static i2s_chan_handle_t tx;
 #ifdef CONFIG_SONY_I2S_MIRROR
 static i2s_chan_handle_t pcm_tx;
 static atomic_uint pcm_write_errors;
+static atomic_uint pcm_queue_drops;
+static atomic_uint pcm_dma_errors;
+static atomic_uint pcm_resample_errors;
+static atomic_uint pcm_reset_errors;
 static atomic_int pcm_diagnostic_mode;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+static atomic_bool pcm_analog_enabled;
+static atomic_uint diagnostic_max_us[6], diagnostic_slow_count[6];
+
+static void diagnostic_duration(unsigned stage, int64_t start_us) {
+  int64_t elapsed = esp_timer_get_time() - start_us;
+  unsigned duration = elapsed > UINT32_MAX ? UINT32_MAX : (unsigned)elapsed;
+  if (duration > atomic_load(&diagnostic_max_us[stage]))
+    atomic_store(&diagnostic_max_us[stage], duration);
+  if (duration > (stage >= 4 ? 6000 : 20000))
+    atomic_fetch_add(&diagnostic_slow_count[stage], 1);
+}
+#endif
 static atomic_uint pcm_generation;
 typedef struct {
   uint32_t generation;
@@ -109,6 +126,13 @@ static void pcm_invert_sign_bits(int16_t *samples, size_t count) {
 }
 #endif
 
+static int pcm_effective_mode(void) {
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  if (!atomic_load(&pcm_analog_enabled)) return 1;
+#endif
+  return atomic_load(&pcm_diagnostic_mode);
+}
+
 static void pcm_mirror_task(void *unused) {
   (void)unused;
   pcm_block_t block;
@@ -121,15 +145,17 @@ static void pcm_mirror_task(void *unused) {
     if (block.generation != current) continue;
     if (generation != current) {
       if (i2s_channel_disable(pcm_tx) != ESP_OK ||
-          i2s_channel_enable(pcm_tx) != ESP_OK)
+          i2s_channel_enable(pcm_tx) != ESP_OK) {
         atomic_fetch_add(&pcm_write_errors, 1);
+        atomic_fetch_add(&pcm_reset_errors, 1);
+      }
       sony_pcm_resample_reset();
       silence_phase = 0;
       generation = current;
     }
     int16_t pcm_converted[SONY_PCM_OUTPUT_BLOCK * 2];
     size_t converted_frames = 0;
-    int mode = atomic_load(&pcm_diagnostic_mode);
+    int mode = pcm_effective_mode();
     if (mode != previous_mode) {
       sony_pcm_resample_reset();
       silence_phase = 0;
@@ -157,8 +183,11 @@ static void pcm_mirror_task(void *unused) {
     esp_err_t pcm_err = !converted ? ESP_FAIL : pcm_bytes
         ? i2s_channel_write(pcm_tx, pcm_converted, pcm_bytes, &pcm_written, 100)
         : ESP_OK;
-    if (!converted || pcm_err != ESP_OK || pcm_written != pcm_bytes)
+    if (!converted || pcm_err != ESP_OK || pcm_written != pcm_bytes) {
       atomic_fetch_add(&pcm_write_errors, 1);
+      if (!converted) atomic_fetch_add(&pcm_resample_errors, 1);
+      else atomic_fetch_add(&pcm_dma_errors, 1);
+    }
   }
 }
 #endif
@@ -171,8 +200,10 @@ static esp_err_t spdif_write(const int16_t *pcm, size_t frames) {
 #ifdef CONFIG_SONY_I2S_MIRROR
     pcm_block_t block = {.generation = atomic_load(&pcm_generation), .frames = count};
     memcpy(block.samples, pcm + offset * 2, count * 2 * sizeof(*pcm));
-    if (xQueueSend(pcm_queue, &block, 0) != pdTRUE)
+    if (xQueueSend(pcm_queue, &block, 0) != pdTRUE) {
       atomic_fetch_add(&pcm_write_errors, 1);
+      atomic_fetch_add(&pcm_queue_drops, 1);
+    }
 #endif
     for (size_t i = 0; i < count; ++i)
       spdif_encode(&encoder, pcm[(offset + i) * 2], pcm[(offset + i) * 2 + 1],
@@ -239,6 +270,9 @@ static void playback_task(void *unused) {
   uint32_t rate = 0;
   uint32_t generation = 0;
   int64_t last_audio_us = 0;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  int64_t diagnostic_previous_end = 0;
+#endif
   int32_t gain = 32768;
   while (!atomic_load(&stopping)) {
     bool ap = radio_airplay_active();
@@ -256,11 +290,28 @@ static void playback_task(void *unused) {
       rate = 0;
       previous_airplay = ap;
       generation = next_generation;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+      for (unsigned i = 0; i < 6; ++i) {
+        atomic_store(&diagnostic_max_us[i], 0);
+        atomic_store(&diagnostic_slow_count[i], 0);
+      }
+      diagnostic_previous_end = 0;
+#endif
     }
     uint32_t source_rate = atomic_load(&requested_rate);
     size_t frames;
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    int64_t diagnostic_start = esp_timer_get_time();
+    int64_t diagnostic_work_start = diagnostic_start;
+    if (ap && diagnostic_previous_end)
+      diagnostic_duration(3, diagnostic_previous_end);
+#endif
     frames = ap ? audio_receiver_read(pcm, FRAME_SAMPLES + 1) :
                   radio_read(pcm, FRAME_SAMPLES, &source_rate);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    if (ap) diagnostic_duration(0, diagnostic_start);
+    diagnostic_start = esp_timer_get_time();
+#endif
 #ifdef CONFIG_SONY_AUDIO_PLAYER
     if (radio_audio_in_standby())
       frames = 0;
@@ -274,7 +325,13 @@ static void playback_task(void *unused) {
         } else rate = source_rate;
       }
       if (frames && audio_resample_is_active()) {
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+        int64_t diagnostic_resample_start = esp_timer_get_time();
+#endif
         frames = audio_resample_process(pcm, frames, output, MAX_OUTPUT_FRAMES);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+        if (ap) diagnostic_duration(4, diagnostic_resample_start);
+#endif
         data = output;
       }
       if (ap) {
@@ -307,8 +364,16 @@ static void playback_task(void *unused) {
 #endif
 #ifdef CONFIG_SONY_AUDIO_PLAYER
     sony_audio_meter_write(data, frames, generation);
+    if (ap) diagnostic_duration(1, diagnostic_start);
+    if (ap) diagnostic_duration(5, diagnostic_work_start);
+    diagnostic_start = esp_timer_get_time();
 #endif
-    if (spdif_write(data, frames) != ESP_OK)
+    esp_err_t write_err = spdif_write(data, frames);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+    if (ap) diagnostic_duration(2, diagnostic_start);
+    diagnostic_previous_end = esp_timer_get_time();
+#endif
+    if (write_err != ESP_OK)
       vTaskDelay(pdMS_TO_TICKS(10));
   }
   free(pcm);
@@ -348,8 +413,14 @@ esp_err_t audio_output_init(void) {
   ESP_RETURN_ON_ERROR(i2s_channel_enable(pcm_tx), TAG, "PCM I2S enable");
   pcm_queue = xQueueCreate(32, sizeof(pcm_block_t));
   ESP_RETURN_ON_FALSE(pcm_queue, ESP_ERR_NO_MEM, TAG, "PCM queue allocation");
+  // Keep the mirror ahead of bursty AirPlay decoding; it blocks on PCM DMA.
   if (xTaskCreatePinnedToCore(pcm_mirror_task, "sony_pcm", 4096, NULL,
-                              5, NULL, 0) != pdPASS) {
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+                              9,
+#else
+                              5,
+#endif
+                              NULL, 0) != pdPASS) {
     vQueueDelete(pcm_queue);
     pcm_queue = NULL;
     return ESP_ERR_NO_MEM;
@@ -426,6 +497,24 @@ uint32_t audio_output_get_underruns(void) { return atomic_load(&dma_underruns); 
 uint32_t audio_output_get_write_errors(void) { return atomic_load(&write_errors); }
 #ifdef CONFIG_SONY_I2S_MIRROR
 uint32_t audio_output_get_i2s_write_errors(void) { return atomic_load(&pcm_write_errors); }
+uint32_t audio_output_get_i2s_queue_drops(void) { return atomic_load(&pcm_queue_drops); }
+uint32_t audio_output_get_i2s_dma_errors(void) { return atomic_load(&pcm_dma_errors); }
+uint32_t audio_output_get_i2s_resample_errors(void) { return atomic_load(&pcm_resample_errors); }
+uint32_t audio_output_get_i2s_reset_errors(void) { return atomic_load(&pcm_reset_errors); }
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+void audio_output_set_analog_enabled(bool enabled) {
+  atomic_store(&pcm_analog_enabled, enabled);
+}
+bool audio_output_get_analog_enabled(void) {
+  return atomic_load(&pcm_analog_enabled);
+}
+uint32_t audio_output_diagnostic_max_us(unsigned stage) {
+  return stage < 6 ? atomic_load(&diagnostic_max_us[stage]) : 0;
+}
+uint32_t audio_output_diagnostic_slow_count(unsigned stage) {
+  return stage < 6 ? atomic_load(&diagnostic_slow_count[stage]) : 0;
+}
+#endif
 void audio_output_set_pcm_diagnostic_mode(int mode) {
   atomic_store(&pcm_diagnostic_mode, mode);
 }

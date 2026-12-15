@@ -29,6 +29,22 @@ static sony_audio_network_t last_network;
 static atomic_bool settings_ready;
 static bool settings_reboot_needed;
 static uint32_t settings_nonce;
+static uint32_t analog_boot_id, analog_sequence;
+static bool analog_wanted, analog_notice_pending;
+
+void sony_uart_toggle_analog(void) {
+  int64_t now = esp_timer_get_time();
+  portENTER_CRITICAL(&lock);
+  bool available = analog_boot_id && last_status && now >= last_status &&
+                   now - last_status < 3000000;
+  if (available) {
+    analog_wanted = !analog_wanted;
+    ++analog_sequence;
+    analog_notice_pending = true;
+  }
+  portEXIT_CRITICAL(&lock);
+  if (!available) sony_screen_analog_notice("AUDIO OFFLINE");
+}
 
 void sony_uart_settings_ready(void) { atomic_store(&settings_ready, true); }
 
@@ -192,7 +208,26 @@ static void receive_settings(sony_split_message_t *message) {
   }
 }
 
+static void receive_analog_ack(const sony_split_message_t *message) {
+  if (message->length != 5 || message->payload[0] > 1) return;
+  uint32_t boot_id = (uint32_t)message->payload[1] |
+                     (uint32_t)message->payload[2] << 8 |
+                     (uint32_t)message->payload[3] << 16 |
+                     (uint32_t)message->payload[4] << 24;
+  portENTER_CRITICAL(&lock);
+  bool notice = analog_notice_pending && message->sequence == analog_sequence &&
+                boot_id == analog_boot_id && message->payload[0] == analog_wanted;
+  bool enabled = analog_wanted;
+  if (notice) analog_notice_pending = false;
+  portEXIT_CRITICAL(&lock);
+  if (notice) sony_screen_analog_notice(enabled ? "ANALOG ON" : "ANALOG OFF");
+}
+
 static void receive(sony_split_message_t *message) {
+  if (message->type == SONY_SPLIT_ANALOG_ACK) {
+    receive_analog_ack(message);
+    return;
+  }
   if (message->type == SONY_SPLIT_SETTINGS_SET) {
     receive_settings(message);
     return;
@@ -260,6 +295,11 @@ static void receive(sony_split_message_t *message) {
   const cJSON *playing = cJSON_GetObjectItemCaseSensitive(root, "playing");
   const cJSON *standby = cJSON_GetObjectItemCaseSensitive(root, "standby");
   const cJSON *filter_ready = cJSON_GetObjectItemCaseSensitive(root, "filter_ready");
+  const cJSON *boot = cJSON_GetObjectItemCaseSensitive(root, "boot_id");
+  uint32_t boot_id = cJSON_IsNumber(boot) && boot->valuedouble >= 1 &&
+                     boot->valuedouble <= UINT32_MAX &&
+                     boot->valuedouble == (uint32_t)boot->valuedouble
+                         ? (uint32_t)boot->valuedouble : 0;
   state.playing = cJSON_IsTrue(playing);
   bool can_start = cJSON_IsFalse(standby);
   bool output_playing = cJSON_IsTrue(playing) && can_start;
@@ -283,6 +323,12 @@ static void receive(sony_split_message_t *message) {
   cJSON_Delete(root);
   if (!radio_remote_status(&state, message->sequence)) return;
   portENTER_CRITICAL(&lock);
+  if (boot_id != analog_boot_id) {
+    analog_boot_id = boot_id;
+    analog_wanted = false;
+    analog_notice_pending = false;
+    ++analog_sequence;
+  }
   last_status = esp_timer_get_time();
   memcpy(last_status_payload, text, message->length + 1);
   last_status_sequence = message->sequence;
@@ -350,6 +396,20 @@ static void link_task(void *unused) {
       uint8_t wire[SONY_SPLIT_FRAME_MAX];
       size_t size = sony_split_encode(&request, wire, sizeof(wire));
       if (size) uart_write_bytes(UART_NUM_1, wire, size);
+      portENTER_CRITICAL(&lock);
+      uint32_t boot_id = analog_boot_id;
+      uint32_t analog_seq = analog_sequence;
+      bool analog = analog_wanted;
+      portEXIT_CRITICAL(&lock);
+      if (boot_id) {
+        sony_split_message_t analog_request = {.type = SONY_SPLIT_ANALOG_SET,
+                                                .sequence = analog_seq, .length = 5};
+        analog_request.payload[0] = analog;
+        for (unsigned i = 0; i < 4; ++i)
+          analog_request.payload[i + 1] = (uint8_t)(boot_id >> (i * 8));
+        size = sony_split_encode(&analog_request, wire, sizeof(wire));
+        if (size) uart_write_bytes(UART_NUM_1, wire, size);
+      }
       next_send = now + 1000000;
     }
     uint8_t bytes[128];

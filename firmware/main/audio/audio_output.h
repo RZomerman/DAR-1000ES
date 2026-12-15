@@ -128,8 +128,18 @@ uint32_t audio_output_get_write_errors(void);
 
 #ifdef CONFIG_SONY_I2S_MIRROR
 uint32_t audio_output_get_i2s_write_errors(void);
+uint32_t audio_output_get_i2s_queue_drops(void);
+uint32_t audio_output_get_i2s_dma_errors(void);
+uint32_t audio_output_get_i2s_resample_errors(void);
+uint32_t audio_output_get_i2s_reset_errors(void);
 void audio_output_set_pcm_diagnostic_mode(int mode);
 int audio_output_get_pcm_diagnostic_mode(void);
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+void audio_output_set_analog_enabled(bool enabled);
+bool audio_output_get_analog_enabled(void);
+uint32_t audio_output_diagnostic_max_us(unsigned stage);
+uint32_t audio_output_diagnostic_slow_count(unsigned stage);
+#endif
 #endif
 
 /**

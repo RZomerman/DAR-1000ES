@@ -14,7 +14,7 @@ static uint16_t checksum(const uint8_t *data, size_t size) {
 size_t sony_split_encode(const sony_split_message_t *message, uint8_t *output,
                          size_t capacity) {
   if (!message || !output || message->type < SONY_SPLIT_SELECT ||
-      message->type > SONY_SPLIT_STARTUP_CANCEL || message->length > SONY_SPLIT_MAX_PAYLOAD)
+      message->type > SONY_SPLIT_ANALOG_ACK || message->length > SONY_SPLIT_MAX_PAYLOAD)
     return 0;
   size_t size = SONY_SPLIT_HEADER_SIZE + message->length + 2;
   if (capacity < size)
@@ -51,7 +51,7 @@ bool sony_split_feed(sony_split_parser_t *parser, uint8_t byte,
       return false;
     size_t length = parser->frame[8] | (size_t)parser->frame[9] << 8;
     if (parser->frame[2] != 1 || parser->frame[3] < SONY_SPLIT_SELECT ||
-        parser->frame[3] > SONY_SPLIT_STARTUP_CANCEL || length > SONY_SPLIT_MAX_PAYLOAD) {
+        parser->frame[3] > SONY_SPLIT_ANALOG_ACK || length > SONY_SPLIT_MAX_PAYLOAD) {
       ++parser->bad_frames;
       discard_first(parser);
       continue;

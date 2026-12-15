@@ -23,6 +23,7 @@ bool sony_screen_is_preview(void);
 esp_err_t sony_screen_virtual_check(void);
 esp_err_t sony_screen_virtual_display_button(bool long_press);
 void sony_screen_menu_text(const char *text);
+void sony_screen_analog_notice(const char *text);
 void sony_screen_menu_indicators(bool browsing, bool storing);
 void sony_screen_check_text(const char *text);
 #endif

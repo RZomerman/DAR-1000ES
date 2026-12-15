@@ -43,6 +43,11 @@ static void ensure_float_bufs(size_t in_samples, size_t out_samples) {
 
 bool audio_resample_init(uint32_t input_rate, uint32_t output_rate,
                          int channels) {
+  if (active && resampler && input_rate == current_input_rate &&
+      output_rate == current_output_rate && channels == current_channels) {
+    resampleReset(resampler);
+    return true;
+  }
   audio_resample_destroy();
 
   if (input_rate == output_rate) {
