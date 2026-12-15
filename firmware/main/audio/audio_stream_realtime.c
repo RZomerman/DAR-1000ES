@@ -19,6 +19,7 @@
 #define RTP_HEADER_SIZE          12
 #define AUDIO_RECV_STACK_SIZE    4096
 #define AUDIO_DECODE_STACK_SIZE  12288
+#define AUDIO_DECODE_ALLOC_ATTEMPTS 10
 #define AUDIO_PACKET_QUEUE_SIZE (256 * MAX_RTP_PACKET_SIZE)
 #define AUDIO_CTRL_STACK_SIZE    4096
 #define RESEND_WINDOW_BITS       64
@@ -603,12 +604,19 @@ static esp_err_t realtime_start(audio_stream_t *stream, uint16_t port) {
            (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
            (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
-  state->task_handle = NULL;
-  BaseType_t task_ret = xTaskCreatePinnedToCore(
-      receiver_task, "audio_recv", AUDIO_RECV_STACK_SIZE, stream, 19,
-      &state->task_handle, 0);
-  if (task_ret != pdPASS || !state->task_handle) {
-    ESP_LOGE(TAG, "Failed to create receiver task");
+  BaseType_t task_ret = pdFAIL;
+  for (int attempt = 0; attempt < AUDIO_DECODE_ALLOC_ATTEMPTS && stream->running;
+       ++attempt) {
+    state->decode_task_handle = NULL;
+    task_ret = xTaskCreatePinnedToCore(
+        decoder_task, "audio_decode", AUDIO_DECODE_STACK_SIZE, stream, 8,
+        &state->decode_task_handle, 0);
+    if (task_ret == pdPASS && state->decode_task_handle) break;
+    if (attempt + 1 < AUDIO_DECODE_ALLOC_ATTEMPTS)
+      vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  if (task_ret != pdPASS || !state->decode_task_handle) {
+    ESP_LOGE(TAG, "Failed to create audio decoder task");
     if (state->control_socket > 0) {
       close(state->control_socket);
       state->control_socket = 0;
@@ -619,12 +627,12 @@ static esp_err_t realtime_start(audio_stream_t *stream, uint16_t port) {
     return ESP_FAIL;
   }
 
-  state->decode_task_handle = NULL;
+  state->task_handle = NULL;
   task_ret = xTaskCreatePinnedToCore(
-      decoder_task, "audio_decode", AUDIO_DECODE_STACK_SIZE, stream, 8,
-      &state->decode_task_handle, 0);
-  if (task_ret != pdPASS || !state->decode_task_handle) {
-    ESP_LOGE(TAG, "Failed to create audio decoder task");
+      receiver_task, "audio_recv", AUDIO_RECV_STACK_SIZE, stream, 19,
+      &state->task_handle, 0);
+  if (task_ret != pdPASS || !state->task_handle) {
+    ESP_LOGE(TAG, "Failed to create receiver task");
     stream->running = false;
     if (state->control_socket > 0) {
       close(state->control_socket);

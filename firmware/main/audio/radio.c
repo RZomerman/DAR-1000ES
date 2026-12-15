@@ -79,9 +79,10 @@ radio_source_t radio_source(void) { return atomic_load(&active_source); }
 
 void radio_source_take(radio_source_t source) {
   radio_source_t previous = atomic_exchange(&active_source, source);
-  if (previous == source) return;
-  atomic_fetch_add(&generation, 1);
-  if (previous == RADIO_SOURCE_AIRPLAY) rtsp_server_disconnect_client();
+  if (previous != source) atomic_fetch_add(&generation, 1);
+  if (source != RADIO_SOURCE_AIRPLAY &&
+      (previous == RADIO_SOURCE_AIRPLAY || atomic_load(&airplay)))
+    rtsp_server_disconnect_client();
 }
 
 void radio_source_release(radio_source_t source) {
@@ -177,7 +178,8 @@ typedef struct {
 } pcm_item_t;
 
 static bool current(unsigned gen) {
-  return gen == atomic_load(&generation) && !radio_airplay_active()
+  return gen == atomic_load(&generation) && !atomic_load(&airplay) &&
+      !radio_airplay_active()
 #ifdef CONFIG_SONY_AUDIO_PLAYER
       && !atomic_load(&audio_standby)
 #endif
@@ -490,7 +492,7 @@ static void decode_session(unsigned gen) {
 static void decode_task(void *unused) {
   (void)unused;
   for (;;) {
-    if (radio_airplay_active() || !wifi_is_connected()
+    if (atomic_load(&airplay) || radio_airplay_active() || !wifi_is_connected()
 #ifdef CONFIG_SONY_AUDIO_PLAYER
         || atomic_load(&audio_standby)
 #endif
@@ -1234,6 +1236,13 @@ static esp_err_t status_handler(httpd_req_t *req) {
   cJSON_AddStringToObject(i2s, "format", "Philips I2S");
 #endif
   cJSON_AddNumberToObject(i2s, "write_errors", audio_output_get_i2s_write_errors());
+  cJSON_AddNumberToObject(i2s, "queue_drops", audio_output_get_i2s_queue_drops());
+  cJSON_AddNumberToObject(i2s, "dma_errors", audio_output_get_i2s_dma_errors());
+  cJSON_AddNumberToObject(i2s, "resample_errors", audio_output_get_i2s_resample_errors());
+  cJSON_AddNumberToObject(i2s, "reset_errors", audio_output_get_i2s_reset_errors());
+#ifdef CONFIG_SONY_AUDIO_PLAYER
+  cJSON_AddBoolToObject(i2s, "analog_enabled", audio_output_get_analog_enabled());
+#endif
 #endif
 #ifdef CONFIG_SONY_MANUAL_CONTROLS
   if (sony_manual_controls_status(root) != ESP_OK) {
@@ -1245,6 +1254,18 @@ static esp_err_t status_handler(httpd_req_t *req) {
   cJSON_AddNumberToObject(root, "spdif_errors", audio_output_get_write_errors());
   cJSON_AddNumberToObject(root, "spdif_dma_underruns", audio_output_get_underruns());
 #ifdef CONFIG_SONY_AUDIO_PLAYER
+  cJSON_AddNumberToObject(root, "diag_read_max_us", audio_output_diagnostic_max_us(0));
+  cJSON_AddNumberToObject(root, "diag_read_slow", audio_output_diagnostic_slow_count(0));
+  cJSON_AddNumberToObject(root, "diag_prepare_max_us", audio_output_diagnostic_max_us(1));
+  cJSON_AddNumberToObject(root, "diag_prepare_slow", audio_output_diagnostic_slow_count(1));
+  cJSON_AddNumberToObject(root, "diag_write_max_us", audio_output_diagnostic_max_us(2));
+  cJSON_AddNumberToObject(root, "diag_write_slow", audio_output_diagnostic_slow_count(2));
+  cJSON_AddNumberToObject(root, "diag_between_max_us", audio_output_diagnostic_max_us(3));
+  cJSON_AddNumberToObject(root, "diag_between_slow", audio_output_diagnostic_slow_count(3));
+  cJSON_AddNumberToObject(root, "diag_resample_max_us", audio_output_diagnostic_max_us(4));
+  cJSON_AddNumberToObject(root, "diag_resample_over_6ms", audio_output_diagnostic_slow_count(4));
+  cJSON_AddNumberToObject(root, "diag_work_max_us", audio_output_diagnostic_max_us(5));
+  cJSON_AddNumberToObject(root, "diag_work_over_6ms", audio_output_diagnostic_slow_count(5));
   cJSON_AddBoolToObject(root, "startup_sound_ready", sony_startup_sound_ready());
   cJSON_AddNumberToObject(root, "startup_sound_starts", sony_startup_sound_starts());
   cJSON_AddNumberToObject(root, "startup_sound_frames", sony_startup_sound_frames());

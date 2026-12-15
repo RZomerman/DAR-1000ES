@@ -135,12 +135,20 @@ left-justified PCM for the Sony; S/PDIF remains at 48 kHz. The tested
 32 kHz path produces clean audio on the measured analogue channel. The
 normal player automatically sends the measured filter-control words after
 clocking silence. See [chapter 7](07-audio-control-findings-and-plan.md).
+
+The MONO MODE key toggles the Sony analogue audio feed, returning to OFF
+after either ESP reboots and the link synchronizes. The display briefly shows
+`ANALOG ON` or `ANALOG OFF` after the audio ESP acknowledges the change.
+OFF sends silent PCM while
+keeping the Sony clocks and filter initialized; it does not power down the
+analogue circuits. The 48 kHz optical S/PDIF output remains active.
 The PCM worker cannot block S/PDIF; queue drops and PCM write failures are
-reported as I2S write errors. The unauthenticated `/api/audio/pcm-silence`
+reported as I2S write errors. `/api/radio` also separates queue, DMA,
+resampling and reset errors. The unauthenticated `/api/audio/pcm-silence`
 diagnostic selects normal output (mode 0), silent PCM without conversion
 (mode 1), or silent PCM with conversion (mode 2); it resets to mode 0 on reboot.
-The user
-confirmed LOW as the safe level for the four control signals and requested
+The analogue OFF setting overrides these modes and continues to send silence.
+The user confirmed LOW as the safe level for the four control signals and requested
 both audio buffers enabled after output setup. The owner states that U6/U7
 use inverting gates: GPIO LOW disables, HIGH enables. With the Sony isolated,
 the owner measured both GPIOs at 3 V and both /OE pins at approximately 0.5 V
@@ -171,6 +179,15 @@ exercised artwork and cancellation, and artwork has also been displayed from
 a real sender. The effect of artwork on audio quality remains unverified.
 The split controller does not transfer artwork over UART; use the audio
 player's web page for artwork.
+
+The split player suspends radio decoding while an AirPlay client is connected
+and reuses its resampling filter when the audio format is unchanged. Artwork
+remains enabled. `/api/radio` exposes AirPlay and output counters plus
+`diag_*` playback timing fields. These timings are elapsed wall time, not CPU
+usage, and reset on source or flush transitions. `spdif_dma_underruns` counts
+output-starvation observations, including transitions; it is not a count of
+audible dropouts. Playback has been observed without audible dropouts, but
+occasional starvation observations remain under investigation.
 
 The controller has its own diagnostic overview at `/` and audio telemetry at
 `/now-playing`; with no controller Wi-Fi connection, `/` redirects to

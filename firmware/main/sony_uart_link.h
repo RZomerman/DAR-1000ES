@@ -29,6 +29,7 @@ esp_err_t sony_uart_select(const char *name, const char *url);
 bool sony_uart_selection_is_current(uint32_t sequence);
 esp_err_t sony_uart_set_standby(bool enabled);
 bool sony_uart_standby_requested(void);
+void sony_uart_toggle_analog(void);
 #endif
 
 #if !defined(CONFIG_SONY_UART_AUDIO_NODE) && !defined(CONFIG_SONY_AUDIO_PLAYER)

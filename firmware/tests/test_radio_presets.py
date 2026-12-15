@@ -296,5 +296,177 @@ int main(void) {
             subprocess.run([str(binary)], check=True)
 
 
+class AirplayArbitrationTests(unittest.TestCase):
+    def test_radio_yields_during_handshake_and_selection_disconnects(self):
+        source = (ROOT / "main/audio/radio.c").read_text()
+        take = source[source.index("void radio_source_take("):
+                      source.index("#endif\nstatic atomic_bool fetching;")]
+        current = source[source.index("static bool current(unsigned gen)"):
+                         source.index("static void error(")]
+        decode = source[source.index("static void decode_task(void *unused)"):
+                        source.index("bool radio_airplay_active(void)")]
+        self.assertIn("atomic_load(&airplay)", decode)
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#define CONFIG_SONY_AUDIO_PLAYER
+typedef enum { RADIO_SOURCE_RADIO, RADIO_SOURCE_AIRPLAY } radio_source_t;
+static atomic_bool airplay, audio_standby;
+static atomic_int active_source = RADIO_SOURCE_RADIO;
+static atomic_uint generation = 1;
+static int disconnects;
+static void rtsp_server_disconnect_client(void) { ++disconnects; }
+static bool radio_airplay_active(void) {
+    return atomic_load(&active_source) == RADIO_SOURCE_AIRPLAY;
+}
+""" + take + current + r"""
+int main(void) {
+    assert(current(1));
+    atomic_store(&airplay, true);
+    assert(!current(1));
+    radio_source_take(RADIO_SOURCE_RADIO);
+    assert(disconnects == 1);
+    assert(!current(1));
+    atomic_store(&airplay, false);
+    assert(current(1));
+    atomic_store(&airplay, true);
+    radio_source_take(RADIO_SOURCE_AIRPLAY);
+    assert(!current(2));
+    radio_source_take(RADIO_SOURCE_RADIO);
+    assert(disconnects == 2 && !current(3));
+    atomic_store(&airplay, false);
+    radio_source_release(RADIO_SOURCE_AIRPLAY);
+    assert(current(3));
+    atomic_store(&audio_standby, true);
+    assert(!current(3));
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "arbitration.c"
+            path.write_text(harness)
+            binary = Path(temp) / "arbitration"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            str(path), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+
+class AirplayReceiverStartupTests(unittest.TestCase):
+    def test_allocation_retry_and_task_failure_cleanup(self):
+        source = (ROOT / "main/audio/audio_stream_realtime.c").read_text()
+        functions = source[source.index("static bool realtime_wait_for_tasks_stopped("):
+                           source.index("static void realtime_stop(")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef int esp_err_t;
+typedef int BaseType_t;
+typedef struct {
+  void *packet_queue, *task_handle, *decode_task_handle, *control_task_handle;
+  int data_socket, control_socket;
+  uint16_t data_port, control_port;
+} audio_receiver_state_t;
+typedef struct { bool running; audio_receiver_state_t *state; } audio_stream_t;
+struct timeval { int tv_sec, tv_usec; };
+enum { pdPASS = 1, pdFAIL = 0, ESP_OK = 0, ESP_FAIL = -1,
+       ESP_ERR_INVALID_STATE = -2, ESP_ERR_NO_MEM = -3,
+       AUDIO_PACKET_QUEUE_SIZE = 256, RINGBUF_TYPE_NOSPLIT = 0,
+       MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2, MALLOC_CAP_INTERNAL = 4,
+       MAX_RTP_PACKET_SIZE = 16, AUDIO_DECODE_STACK_SIZE = 12288,
+       AUDIO_RECV_STACK_SIZE = 4096, AUDIO_CTRL_STACK_SIZE = 4096,
+       AUDIO_DECODE_ALLOC_ATTEMPTS = 10, AUDIO_TASK_CORE = 1,
+       SOL_SOCKET = 1, SO_RCVTIMEO = 2 };
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+#define pdMS_TO_TICKS(n) (n)
+static uint8_t packet[16], *s_recv_packet_buf = packet;
+static int decoder_attempts, decoder_failures, fail_receiver, fail_control, closes;
+static audio_stream_t *active;
+static audio_receiver_state_t *audio_stream_state(audio_stream_t *s) { return s->state; }
+static void *xRingbufferCreateWithCaps(int a, int b, int c) {
+  (void)a; (void)b; (void)c; return (void *)1;
+}
+static void *heap_caps_malloc(size_t n, int c) { (void)c; return malloc(n); }
+static unsigned heap_caps_get_free_size(int c) { (void)c; return 100000; }
+static unsigned heap_caps_get_largest_free_block(int c) { (void)c; return 20000; }
+static void *xRingbufferReceive(void *q, size_t *n, int t) {
+  (void)q; (void)n; (void)t; return NULL;
+}
+static void vRingbufferReturnItem(void *q, void *p) { (void)q; (void)p; }
+static int socket_utils_bind_udp(int p, int a, int b, uint16_t *bound) {
+  (void)a; (void)b; *bound = p; return p;
+}
+static int setsockopt(int a, int b, int c, const void *d, size_t e) {
+  (void)a; (void)b; (void)c; (void)d; (void)e; return 0;
+}
+static int close(int fd) { assert(fd > 0); ++closes; return 0; }
+static void receiver_task(void *p) { (void)p; }
+static void decoder_task(void *p) { (void)p; }
+static void control_receiver_task(void *p) { (void)p; }
+static BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *name,
+    int stack, void *arg, int priority, void **handle, int core) {
+  (void)name; (void)stack; (void)priority; (void)core;
+  active = arg;
+  if (fn == decoder_task) {
+    ++decoder_attempts;
+    if (decoder_attempts <= decoder_failures) return pdFAIL;
+  } else {
+    assert(decoder_attempts > decoder_failures);
+    if ((fn == receiver_task && fail_receiver) ||
+        (fn == control_receiver_task && fail_control)) return pdFAIL;
+  }
+  *handle = (void *)1;
+  return pdPASS;
+}
+static void vTaskDelay(int ticks) {
+  (void)ticks;
+  if (active && !active->running) {
+    active->state->task_handle = NULL;
+    active->state->decode_task_handle = NULL;
+    active->state->control_task_handle = NULL;
+  }
+}
+""" + functions + r"""
+int main(void) {
+  audio_receiver_state_t state = {.control_port = 7001};
+  audio_stream_t stream = {.state = &state};
+  decoder_failures = 2;
+  assert(realtime_start(&stream, 7000) == ESP_OK);
+  assert(decoder_attempts == 3 && stream.running && state.task_handle &&
+         state.decode_task_handle && state.control_task_handle);
+  stream.running = false; vTaskDelay(1);
+  state.data_socket = state.control_socket = 0;
+  decoder_attempts = closes = 0; decoder_failures = 20;
+  assert(realtime_start(&stream, 7000) == ESP_FAIL);
+  assert(decoder_attempts == 10 && !stream.running && closes == 2 &&
+         !state.task_handle && !state.decode_task_handle);
+  decoder_attempts = closes = decoder_failures = 0; fail_receiver = 1;
+  assert(realtime_start(&stream, 7000) == ESP_FAIL);
+  assert(!stream.running && closes == 2 && !state.decode_task_handle);
+  decoder_attempts = closes = fail_receiver = 0; fail_control = 1;
+  assert(realtime_start(&stream, 7000) == ESP_FAIL);
+  assert(!stream.running && closes == 2 && !state.task_handle &&
+         !state.decode_task_handle);
+  decoder_attempts = closes = fail_control = 0;
+  assert(realtime_start(&stream, 7000) == ESP_OK);
+  return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "receiver.c"
+            path.write_text(harness)
+            binary = Path(temp) / "receiver"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra",
+                            "-Wno-unused-function", "-Werror", str(path),
+                            "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+
 if __name__ == "__main__":
     unittest.main()

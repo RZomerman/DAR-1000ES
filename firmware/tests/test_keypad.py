@@ -96,7 +96,7 @@ int main(void) {
     assert(code_for("DIRECT") == 53 && press(53) == BUTTON_MENU_ACTION + 26);
     assert(code_for("LNC") == 52 && press(52) == BUTTON_MENU_ACTION + 27);
     assert(code_for("FINE -") == 56 && code_for("FINE +") == 57);
-    assert(press(code_for("MONO MODE")) == -1);
+    assert(press(code_for("MONO MODE")) == BUTTON_ANALOG_ACTION);
     display_button_reset(&display_button, 0);
     assert(display_button_poll(&display_button, 200) == -1);
     display_button_event(&display_button, 53 | 0x80, 300);
@@ -145,6 +145,8 @@ static int radio_select_preset(unsigned n) { (void)n; return 0; }
 static bool sony_screen_is_preview(void) { return preview_active; }
 static bool sony_screen_is_running(void) { return preview_active; }
 static bool sony_uart_standby_requested(void) { return false; }
+static int analog_toggles;
+static void sony_uart_toggle_analog(void) { ++analog_toggles; }
 static void sony_screen_stop(void) { ++stops; }
 static void sony_controller_menu_key(unsigned code, bool held) { (void)code; (void)held; }
 static void sony_controller_check_start(void) { ++checks; }
@@ -152,6 +154,8 @@ static void sony_controller_check_cancel(void) { ++cancels; }
 """ + decoder + dispatch + r"""
 int main(void) {
     virtual_enabled = true;
+    dispatch_button(BUTTON_ANALOG_ACTION, false);
+    assert(analog_toggles == 1);
     dispatch_button(BUTTON_CHECK_ACTION, true); dispatch_button(0, true); dispatch_button(1, true);
     assert(virtual_check == 1 && virtual_display == 2 && checks == 1 && cancels == 2);
     assert(!physical_check && !physical_display);

@@ -44,6 +44,18 @@ int main(void) {
   assert(size && feed(&parser, wire, size, &decoded) == 1);
   assert(decoded.type == SONY_SPLIT_ACK && decoded.length == 0);
 
+  for (int type = SONY_SPLIT_ANALOG_SET; type <= SONY_SPLIT_ANALOG_ACK; ++type) {
+    source.type = type;
+    source.length = 5;
+    memcpy(source.payload, "\1\x78\x56\x34\x12", 5);
+    size = sony_split_encode(&source, wire, sizeof(wire));
+    assert(size && feed(&parser, wire, size, &decoded) == 1);
+    assert(decoded.type == type && decoded.sequence == source.sequence &&
+           decoded.length == 5 && !memcmp(decoded.payload, source.payload, 5));
+  }
+  source.type = SONY_SPLIT_ANALOG_ACK + 1;
+  assert(!sony_split_encode(&source, wire, sizeof(wire)));
+
   char name[64], url[512], long_name[65], long_url[513];
   unsigned number;
   uint8_t payload[577];
