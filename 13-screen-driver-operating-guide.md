@@ -114,7 +114,8 @@ DISPLAY starts a stopped display in Now Playing, cycles the modes,
 and stops at OFF after Center-out VU. The next short press starts again at
 Now Playing. CHECK starts a stopped display in Stereo VU and does not change
 a running scan. Both restore the radio scan's brightness from before OFF;
-the current initial default after reboot is 1%. Brightness memory is not persistent
+the initial default after reboot is 1.8% on the split controller and 1% on
+the standalone radio. Brightness memory is not persistent
 across reboot. Either start requires the AHCT v2 profile. Press
 these buttons to start only after completing the hardware readiness steps
 above; neither Sony power nor AHCT `/OE` is sensed. Startup after reset
@@ -468,7 +469,8 @@ not digital-clipping indicators. From 0.3.40, active blocks are fully
 five dots wide. A two-column marker follows the highest RMS bar level,
 holds for 0.3 seconds and then falls toward the current level. The marker
 is hidden within a fully lit block when it coincides with the bar.
-Brightness defaults to 1% per grid; the DIM cycle offers 0%, 1%, 1.4%
+Radio brightness defaults to 1.8% per grid on the split controller and 1%
+on the standalone radio; the DIM cycle offers 0%, 1%, 1.4%
 and 1.8%. At 1.8% the nominal aggregate CLEAR duty is about 46.8%.
 The user supplied a 1.8% full-screen limit; current, temperature, and
 connected display power sequencing have not been independently measured.

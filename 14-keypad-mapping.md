@@ -182,7 +182,7 @@ The DIM cycle is 0%, 1%, 1.4%, and 1.8% per-grid duty; 0% blanks
 the display without stopping the scan, so another long press restores light.
 CHECK was subsequently confirmed twice at R2-C4 (code 25). It manually starts
 Stereo VU only when stopped, restoring brightness from before OFF (initially
-1% after reboot). Press CHECK only with Sony powered,
+1.8% after reboot on the split controller, 1% on standalone radio). Press CHECK only with Sony powered,
 original drivers isolated and AHCT outputs ready; software cannot sense these
 conditions. It does nothing to a running scan or a non-AHCT pin profile.
 The same hardware readiness is required before starting with Display Mode.

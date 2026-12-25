@@ -59,5 +59,6 @@ The user reported clean skip/pause/resume/fallback behavior, but the final
 API observation remained on AirPlay, so that latest disconnect fallback was
 not independently observed.
 
-No binary release is included. HACS updates only the Home Assistant
-integration; it does not deploy this firmware or its SPIFFS webpage.
+Generated binaries are not included in the source checkout; see GitHub
+Releases for any published split-firmware images. HACS updates only the Home
+Assistant integration; it does not deploy this firmware or its SPIFFS webpage.

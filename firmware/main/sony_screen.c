@@ -945,7 +945,11 @@ static esp_err_t start_radio_display_locked(sony_display_mode_t mode) {
       .setup_ns = 500, .clock_low_ns = 1000, .clock_high_ns = 1000,
       .strobe_ns = 5000, .latch_guard_ns = 10000,
       .blank_before_ns = 10000, .blank_after_ns = 10000,
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+      .on_ns = 140375, .off_ns = 22125, .pulses = 1};
+#else
       .on_ns = 78000, .off_ns = 84500, .pulses = 1};
+#endif
   portENTER_CRITICAL(&frame_lock);
   if (remembered_radio_timing_valid)
     timing = remembered_radio_timing;

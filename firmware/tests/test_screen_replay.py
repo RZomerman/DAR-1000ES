@@ -973,6 +973,18 @@ static atomic_uint pin_profile_index, timing_revision, completed_frames;
 static atomic_uint held_switches, held_last_interval_us;
 static atomic_int last_error;
 static bool follow_radio, follow_spectrum, display_dim, analyzer_enabled;
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+static atomic_bool preview_only;
+static bool preview_start_requested, startup_requested;
+static struct { bool active; } startup;
+static int sony_controller_io_audio(bool release, bool digital, bool playing) {
+    (void)release; (void)digital; (void)playing; return 0;
+}
+static int64_t esp_timer_get_time(void) { return 0; }
+static bool sony_startup_begin(void *state, int64_t time) {
+    (void)state; (void)time; return true;
+}
+#endif
 static struct { bool active; } preset_overlay;
 static struct { bool active; } scrolling_text;
 static sony_display_mode_t radio_display_mode;
@@ -1022,7 +1034,11 @@ int main(void) {
     assert(running && display_requested && timing_requested && !stop_requested);
     assert(follow_radio && follow_spectrum && analyzer_enabled && display_dim);
     assert(radio_display_mode == SONY_DISPLAY_VU_STEREO);
+#ifdef CONFIG_SONY_SPLIT_CONTROLLER
+    assert(display_timing.on_ns == 140375 && display_timing.off_ns == 22125);
+#else
     assert(display_timing.on_ns == 78000 && display_timing.off_ns == 84500);
+#endif
     assert(!sony_timing_validate(&display_timing));
     for (unsigned i = 0; i < 26; ++i) assert(!words[i]);
     assert(sony_screen_start_from_check() == ESP_ERR_INVALID_STATE);
@@ -1049,12 +1065,16 @@ int main(void) {
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "check.c"
             path.write_text(harness)
-            binary = Path(temp) / "check"
-            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror",
-                            "-I", str(ROOT / "main"), str(path),
-                            str(ROOT / "main/sony_timing.c"), "-o", str(binary)],
-                           check=True)
-            subprocess.run([str(binary)], check=True)
+            for controller in (False, True):
+                binary = Path(temp) / ("controller" if controller else "radio")
+                command = ["cc", "-Wall", "-Wextra", "-Werror"]
+                if controller:
+                    command.append("-DCONFIG_SONY_SPLIT_CONTROLLER")
+                subprocess.run(command +
+                               ["-I", str(ROOT / "main"), str(path),
+                                str(ROOT / "main/sony_timing.c"), "-o", str(binary)],
+                               check=True)
+                subprocess.run([str(binary)], check=True)
 
     def test_display_button_starts_cycles_off_and_restarts(self):
         source = (ROOT / "main/sony_screen.c").read_text()

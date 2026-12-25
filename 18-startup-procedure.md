@@ -61,7 +61,7 @@ The originally requested sound direction was high bells and an airy swoosh.
 | --- | --- | --- |
 | Display boot | Split controller automatically starts Now Playing and enables U3/U4 without Sony power or display-buffer `/OE` sensing | Automatic animation only after verified independent hardware protection and software readiness |
 | Radio boot | Last successfully playing station is remembered in NVS; NPO Radio 2 is the fallback | Preserve the selected station across reboot |
-| Display memory | Mode/DIM not restored across reboot; initial radio brightness is 1% per-grid duty; pre-OFF brightness is remembered only in RAM | Restore saved brightness and selected mode, including OFF, from the status file |
+| Display memory | Mode/DIM not restored across reboot; initial radio brightness is 1.8% per-grid duty on the split controller (1% on standalone radio); pre-OFF brightness is remembered only in RAM | Restore saved brightness and selected mode, including OFF, from the status file |
 | Saved radio data | Last station, custom URL and assigned presets are stored in NVS; brightness and display mode are not persisted | Preserve station, brightness and display mode without rewriting presets |
 | Two ESPs | Controller starts the silent animation independently and forwards station selections; the audio ESP decodes and reports playback over UART | Independent startup with persistence across both ESPs |
 | Power button | Virtual POWER requests standby; physical mapping remains unverified | Verify physical power-event detection |
